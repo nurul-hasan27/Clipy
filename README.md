@@ -13,7 +13,7 @@ and your previous clipboard is restored afterwards.
 
 For most users, download the latest DMG — no Xcode or command-line tools needed.
 
-**[Download Clipy.dmg](https://github.com/nurul-hasan27/Clipy/releases)** 
+**[Download Clipy.dmg](https://github.com/nurul-hasan27/Clipy/releases/latest/download/Clipy.dmg)** 
 
 Or grab it from **Releases** on GitHub: `https://github.com/nurul-hasan27/Clipy/releases`
 

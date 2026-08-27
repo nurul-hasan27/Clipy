@@ -1,0 +1,180 @@
+# DEVELOPMENT
+
+Architecture decisions, implementation details, testing strategy, performance notes and extension points.
+
+## Project layout
+
+```
+Package.swift                  SPM package (no external dependencies)
+Sources/
+  ClipyKit/                    All application logic (framework-free library module)
+    Core/                      Domain: content types, item model, payload, capture, writer, monitor, logging
+    Store/                     DiskStore (actor, all disk I/O), ClipboardStore (MainActor history), ThumbnailService
+    Hotkey/                    GlobalHotkeyManager (Carbon RegisterEventHotKey)
+    Services/                  PasteService, CaptureService, PermissionManager, ActiveApplicationTracker, SettingsStore, URLSchemeHandler
+    App/                       AppDelegate (composition root), MenuBarController, ToastController
+    UI/                        ClipboardPanelController (NSPanel), SwiftUI views (history, cards, settings, onboarding)
+  Clipy/                       Executable shell (main only)
+  XCTestShim/                  Minimal XCTest-compatible harness for CLT-only environments
+Tests/ClipyTests/              Test suites (145 tests) + shared fixtures
+scripts/                       build-app.sh, run.sh, icongen.swift
+Resources/AppIcon.icns         Generated app icon
+```
+
+Key rule: **`ClipyKit` contains all logic; `Clipy` is a thin `@main` shell.** This lets the
+test executable link the same code the app runs (SPM executables cannot be linked against).
+
+## Design decisions
+
+### 1. Capture pipeline (`ClipboardCapture`)
+
+Classification order matters and is deliberate:
+
+1. **Files** (`public.file-url` present) → read via `readObjects(NSURL)` so multi-file copies round-trip; a legacy `NSFilenamesPboardType` list is written back too for Finder compatibility.
+
+2. **Images** — prefer PNG → JPEG → TIFF data; pixel size read via `CGImageSourceCopyProperties` (no full decode).
+
+3. **URLs** — `public.url` first; a *single bare URL typed as text* is also classified as a link (UX), but the payload preserves the original string representation so pasting keeps semantics.
+
+4. **Rich text** — RTF and/or HTML kept together with the plain-text fallback.
+
+5. **Plain text** — UTF-8 (UTF-16 fallback); CR line endings normalized.
+
+6. **Generic** — anything else that can round-trip (dynamic `dyn.*` UTIs excluded — they cannot be re-registered).
+
+Snapshots (`ClipboardCapture.snapshot`) capture *all* representations of the current clipboard for restoration, with a 20 MB cap.
+
+### 2. Duplicate detection
+
+`ClipboardItem.makeFingerprint` canonicalizes: text-ish items (plain + rich) hash their plain text; URLs their absolute string; images their raw data (SHA-256); files their sorted path list; generic items their entry bytes. Same fingerprint ⇒ existing item is promoted to top with a fresh `capturedAt` (no second entry). Case and whitespace differences are *different* items (exact-content semantics), verified by tests.
+
+### 3. Persistence (`DiskStore` actor)
+
+- `index.json` — `{version, savedAt, items[]}` metadata only; written atomically (`write tmp → rename(2)`), debounced 400 ms, flushed synchronously on quit.
+
+- `items/<uuid>/payload.json` — representations; blobs >64 KB go to separate `blob-N.bin` files so the index-adjacent JSON stays small.
+
+- `thumbs/<uuid>.png` — image-item thumbnails; file-item previews are stored as `thumbs/<uuid>-<mtime>.png` (cache identity = item + source-file modification time, so re-copied, changed files regenerate). Generated lazily off-main via Quick Look.
+
+- On load: malformed index → preserved + empty history (never destroy user data); entries with missing payloads dropped; orphaned files cleaned.
+
+- Migration: legacy bare-array indexes are recovered and re-saved in v1 format (test: `testMigrationFromLegacyIndex`).
+
+### 4. Monitoring (`ClipboardMonitor`)
+
+`changeCount` polling every 0.5 s on a main-run-loop timer (`.common` mode). This is the standard native approach — the check is a single Mach call; idle CPU measured at ~0.0–0.1%. Captures run on a detached task; the pasteboard is documented thread-safe. `suppressNextChange()` records the exact `changeCount` our write will produce and `checkPasteboard` skips exactly that count — even when several of our writes land between two polls, a later genuine user copy can never be swallowed. Pause re-syncs `lastChangeCount` so nothing captured while paused floods back on resume. Wake-from-sleep forces an immediate check.
+
+### 5. Screenshot / screen-recording integration (`CaptureService`)
+
+Clipy integrates with the **native** macOS capture flow — Apple's UI untouched for ⌘⇧4 / ⌘⇧5:
+
+1. macOS writes the finished capture (`Screenshot … .png` / `Screen Recording … .mov`) into its
+   configured save location as soon as the capture/recording completes, independent of the floating
+   thumbnail. The location is read from `UserDefaults(suiteName: "com.apple.screencapture")`
+   (`location`, ⌘⇧5 → Options → Save to); default Desktop; newer releases may use `~/Screen Recordings`.
+
+2. Those directories are watched with vnode `DispatchSource`s (`.write`) plus a short-lived settle
+   timer only while candidates pend (zero idle cost). A file is a candidate when it was created after
+   service start AND matches: the locale-independent `… YYYY-MM-DD at HH.MM.SS` name pattern
+   (covers every localization + custom prefixes + single-digit 12-hour hours), or English/native
+   keywords, or any recent image/movie inside the user-designated save location. Unrelated Desktop
+   files are never taken.
+
+3. A candidate is adopted once its size is stable (0.35 s images / 1 s movies — recordings are written
+   progressively and only finalize on stop). It is then **moved** into the managed folder
+   `~/Pictures/Clipy/Screenshots` (`Pictures` via standard directory APIs; collision-free Finder-style
+   " 2", " 3" suffixes), never left on the Desktop.
+
+4. The pasteboard receives ONLY a file reference: one `NSPasteboardItem` carrying `public.file-url`,
+   plus legacy `NSFilenamesPboardType` + path text (Finder parity) — no media bytes. The write is
+   suppressed from ClipboardMonitor, and exactly ONE history item is recorded directly via
+   `store.record`, classified `.screenshot` (both screenshots and recordings). Fingerprint = file-path
+   hash, so a later Finder copy of the same managed file promotes instead of duplicating.
+
+5. Missing/renamed managed captures degrade gracefully: Quick Look preview yields nil → card falls back
+   to an icon+name list ("Capture missing"); nothing crashes. Users manage the folder freely in Finder.
+   
+6. Status menu "Screenshots" opens the folder via `NSWorkspace.open`. Rescan on wake-from-sleep;
+   watcher set recomputed if the configured location changes.
+
+**⌘⇧3 focused-display takeover**: Carbon `RegisterEventHotKey` fires alongside the system screenshot
+shortcut without consuming it on current macOS, so an active **CGEventTap**
+(`.cgSessionEventTap`, `.headInsertEventTap`, `.defaultTap`) intercepts keyDown(3)+⌘⇧ and returns nil,
+fully suppressing Apple's capture-every-display flow (requires Accessibility — retried automatically
+when trust changes). `FocusedDisplayResolver` picks the ENTIRE display containing the frontmost window
+of the frontmost app (CGWindowList layer-0 bounds → containing NSScreen; fallbacks: mouse cursor →
+primary), and `/usr/sbin/screencapture -x -R l,t,w,h` writes that display into the managed folder with
+a native-style name before the standard adoption pipeline runs. Screen Recording TCC is preflighted
+(`CGPreflightScreenCaptureAccess`) with a toast + system prompt when missing.
+
+The `.screenshot` content type has a dedicated teal accent color, its own filter chip, and reuses the
+existing single-file Quick Look preview pipeline (poster frame for `.mov` with a ▶ badge).
+
+### 6. Settings navigation
+
+The settings window uses direct icon-button navigation (`SettingsCategory`: General / Appearance /
+Privacy / Permissions / Maintenance). Deliberately NOT a SwiftUI `TabView` — on macOS that renders as
+an NSToolbar whose five labeled items overflow into a ">>" overflow menu ("Navigation Tab Bar").
+Buttons switch pages directly inside a fixed 500×420 window; grouped forms scroll internally.
+
+### 7. Paste flow (`PasteService`)
+
+```
+snapshot clipboard → resolve paste target (ActiveApplicationTracker) →
+suppress + write item → verify board contents (file items: requested == on-board) →
+record post-write changeCount → CGEvent ⌘V postToPid(pid) →
+wait 350 ms → if changeCount still == recorded: suppress + write snapshot back
+```
+
+- **Multi-file restores replicate Finder**: one plain `NSPasteboardItem` per file carrying only its `public.file-url` (captured order), plus a pasteboard-level legacy `NSFilenamesPboardType` list with ALL paths in order, plus an UTF-8 path list on item 1. Writing raw items avoids nothing per se — AppKit synthesizes the single-URL `'url '` flavor for any file-url board (Finder copies carry it too) — but the level-API write is required because the item-level API rejects the legacy non-UTI name. A pre-⌘V verification logs `requested / itemsOnPasteboard / fileUrlCountOnBoard` so a degraded restore is visible immediately.
+- The **non-activating panel** means the previous app stays frontmost, so the saved PID remains valid even if the user clicks cards.
+- The 350 ms restore delay is *not* load-bearing for correctness: before restoring we verify the pasteboard still holds exactly our write (the recorded post-write `changeCount`); if the user copied during the window, restore is skipped (tested). If the payload write itself fails, the snapshot is written back immediately.
+- No Accessibility ⇒ graceful fallback: item is copied, a toast explains, nothing crashes. Note: ad-hoc re-signing invalidates a previously granted Accessibility approval — re-tick Clipy after rebuilding.
+- Target died mid-flight ⇒ detected via `kill(pid,0)`; fallback to copy.
+
+### 8. Panel (`ClipboardPanelController`)
+
+`NSPanel` with `.borderless + .nonactivatingPanel + .utilityWindow`, `canBecomeKey` override, transparent background, SwiftUI material background clipped to a rounded rect, `.floating` level, `canJoinAllSpaces + fullScreenAuxiliary` (works over full-screen apps). Positioned near the cursor on whichever screen contains the cursor, clamped to the visible frame (menu-bar safe). Fade in 140 ms / out 100 ms. A local `keyDown` monitor routes every key through `PanelKeyboardRouter` (pure, unit-tested): arrows/Enter/Esc/Home/End/PgUp/PgDn, Delete (⌫/⌦) removes the selected entry while a filter is not being edited, `⌘1–9`, bare digits when the search field is not focused — and, crucially, **standard Edit commands**: because the accessory app stays *inactive* while this non-activating panel is key, AppKit never dispatches menu key equivalents, so ⌘C/⌘V/⌘X/⌘A are routed explicitly through `NSApp.sendAction(_, to: nil, _)` onto the search field's native field editor (`paste:`/`copy:`/… selectors). While a query is being typed, ←/→/Home/End become caret movement and ↑/↓ keep navigating results; with an empty query all arrows navigate the grid. ⌘⇧V never matches the router (Shift present) so the Carbon global hotkey stays authoritative. The monitor honors the "consumed" contract exactly (`nil` returned ⇒ event dropped): re-delivering consumed events caused double pastes historically. A global click monitor dismisses on outside clicks; `didResignKey` hides.
+
+### 8b. File previews (`ThumbnailService`)
+
+File clipboard items stay file items (never re-typed as images); their cards show a native Quick Look thumbnail of the first existing referenced file — poster frame for video, first page for PDFs/documents, downsampled bitmap for images/HEIC — generated asynchronously by `QLThumbnailGenerator` inside the actor, never on main. Fallback chain: Quick Look → ImageIO downsample (images) → CGPDF render (PDFs) → nil, which makes the card fall back to its per-file icon list (also used when files are missing). Memory cache (NSCache) plus disk cache keyed `item-uuid + mtime`. Thumbnails load concurrently per panel show via a task group.
+
+### 9. Concurrency model
+
+`ClipboardStore` and UI are `@MainActor`; `DiskStore` and `ThumbnailService` are actors (all file I/O and image work off main); capture is detached. The package builds in Swift 5 language mode (strict-concurrency-ready structure, but avoids AppKit/Sendable friction).
+
+### 10. Testing harness
+
+Apple's XCTest is not shipped with Command Line Tools, so `Sources/XCTestShim` implements the used subset (`XCTestCase`, assertions, `measure`) with a typed suite-builder. If you move to full Xcode you can port the suites to a real test bundle with minimal changes (the test bodies are plain `async` methods). Run with `swift run ClipyTests [--filter=…]`.
+
+## Testing strategy
+
+- **Unit**: fingerprints/equality, ordering, duplicate promotion, pinning, limits (10/100/1000/unlimited + pinned survival), retention, search, grid navigation math.
+- **Persistence**: round-trips, restart simulation (fresh store over same directory), malformed index, missing payloads, deletion, legacy migration, large blobs (>64 KB path).
+- **Integration (real NSPasteboard)**: capture of text/image/URL/file/RTF/generic; multi-representation round-trips; monitor-driven flows (two texts → image → URL → file, order asserted); own-write suppression; pause; duplicate promotion live; snapshot/restore semantics for text/image/URL/file; restore-skip when the user copies during the paste window; multi-file selection round-trips (capture order → persisted payload → single multi-item pasteboard write with ordered file URLs + legacy flavors).
+- **Keyboard routing**: `PanelKeyboardRouter` table tests — Edit commands only while focused, ⌘⇧V never intercepted, digits jump-vs-type, arrows caret-vs-grid.
+- **Thumbnails**: real generated fixtures (PNG/JPEG/HEIC/PDF/H.264 MOV) through the Quick Look pipeline; missing-file and unsupported-type fallbacks; item-level generation + disk cache keying.
+- **Screenshot integration**: managed-folder path/creation/idempotency, collision-free naming, candidate classification (English + localized date-pattern + custom prefix + designated-folder fallback + rejections), watched-directory resolution & dedup, `com.apple.screencapture` location reading, end-to-end ownership (move → file-url clipboard write with NO media payload → exactly one `.screenshot` history item), rapid-capture uniqueness, Finder-copy dedup promotion, category filtering, missing/renamed capture resilience, tag-color distinctness, exact status-menu structure.
+- **Performance/stress**: 1,000 text records (~0.7 s), search over 1,000 items (µs-scale), 2,000 records with churn + limit, 700 mixed items, 400×400 thumbnail generation, `measure`d real-pasteboard capture.
+
+## Performance notes
+
+- Idle: ~0.0–0.1 % CPU, ~27–57 MB RSS (grows with visible thumbnails only; full images stay on disk).
+- Thumbnails: `CGImageSourceCreateThumbnailAtIndex` down-sampling (never full decode), NSCache (300 items / 64 MB) + disk cache.
+- Grid: `LazyVGrid`; only visible cards instantiate.
+- Search: linear scan over precomputed lowercase `searchText` — µs per query at 1,000 items; index if histories grow to ~10⁵.
+- Persistence: debounced atomic index writes; payloads written once at capture.
+
+## Extension points (designed-for, not yet built)
+
+- **Sensitive-content protection**: `monitor.excludedBundleIDs` already exists (UI in Privacy settings); natural additions are per-app pause, OTP/password regex expiry.
+- **URL metadata**: `PreviewService` slot is offline-only today; an optional, non-blocking metadata fetcher could slot into card rendering.
+- **iCloud-free sync**: none, by design.
+- **Rich text preview rendering**: payloads already keep RTF/HTML; cards currently show the plain-text projection.
+
+## Debugging
+
+- Logs: `log stream --info --debug --predicate 'subsystem == "com.clipy.app"'` (categories: clipboard, store, paste, hotkey, ui). Content is never logged.
+- `clipy://toggle` / `clipy://settings` URL schemes (handy for scripting and UI verification).
+- `scripts/icongen.swift` regenerates the icon: `swiftc -parse-as-library -o /tmp/icongen scripts/icongen.swift -framework AppKit && /tmp/icongen`.

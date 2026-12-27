@@ -77,7 +77,7 @@ final class RedesignTests: XCTestCase {
 
     // MARK: Pins & settings
 
-    func testPinnedClipsComeFirstAndSelectionFollows() async {
+    func testPinningKeepsTheOrderAndFillsThePinnedTab() async {
         let store = await TestSupport.makeStore()
         for text in ["one", "two", "three"] { await store.record(TestSupport.textCapture(text), sourceApp: nil) }
         let monitor = ClipboardMonitor()
@@ -87,8 +87,26 @@ final class RedesignTests: XCTestCase {
         XCTAssertEqual(model.visibleItems.map(\.textPreview), ["three", "two", "one"])
         model.selectedIndex = 2
         model.togglePin(item: model.visibleItems[2])
-        XCTAssertEqual(model.visibleItems.map(\.textPreview), ["one", "three", "two"])
+        XCTAssertEqual(model.visibleItems.map(\.textPreview), ["three", "two", "one"])
         XCTAssertEqual(model.selectedItem?.textPreview, "one")
+        model.togglePin(item: model.visibleItems[0])
+
+        await store.record(TestSupport.textCapture("four"), sourceApp: nil)
+        model.recompute()
+        XCTAssertEqual(model.visibleItems.first?.textPreview, "four")
+
+        model.filter = .pinned
+        XCTAssertEqual(model.visibleItems.map(\.textPreview), ["three", "one"])
+        model.query = "on"
+        XCTAssertEqual(model.visibleItems.map(\.textPreview), ["one"])
+        model.query = ""
+        model.togglePin(item: model.visibleItems[0])
+        XCTAssertEqual(model.visibleItems.map(\.textPreview), ["one"])
+        XCTAssertEqual(model.selectedItem?.textPreview, "one")
+
+        model.prepareForShowing()
+        XCTAssertEqual(model.filter, .all)
+        XCTAssertEqual(model.visibleItems.count, 4)
     }
 
     func testRandomCatIsVaried() {
@@ -151,7 +169,7 @@ final class RedesignTests: XCTestCase {
         ("testPanelHugsContentAndStopsGrowing", { t.testPanelHugsContentAndStopsGrowing() }),
         ("testTabsListTheTypesTheyCover", { t.testTabsListTheTypesTheyCover() }),
         ("testShortAges", { t.testShortAges() }),
-        ("testPinnedClipsComeFirstAndSelectionFollows", { await t.testPinnedClipsComeFirstAndSelectionFollows() }),
+        ("testPinningKeepsTheOrderAndFillsThePinnedTab", { await t.testPinningKeepsTheOrderAndFillsThePinnedTab() }),
         ("testRandomCatIsVaried", { t.testRandomCatIsVaried() }),
         ("testCatSettingsPersist", { t.testCatSettingsPersist() })
         ]

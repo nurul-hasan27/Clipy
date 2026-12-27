@@ -35,6 +35,13 @@ enum GridNavigator {
     }
 }
 
+/// What a tab in the panel shows.
+enum ClipFilter: Equatable {
+    case all
+    case type(ClipboardContentType)
+    case pinned
+}
+
 /// Drives the clipboard panel: filtering, selection, keyboard actions.
 @MainActor
 final class ClipboardPanelViewModel: ObservableObject {
@@ -42,8 +49,8 @@ final class ClipboardPanelViewModel: ObservableObject {
     @Published var query = "" {
         didSet { if query != oldValue { recompute() } }
     }
-    @Published var category: ClipboardContentType? {
-        didSet { if category != oldValue { recompute() } }
+    @Published var filter: ClipFilter = .all {
+        didSet { if filter != oldValue { recompute() } }
     }
     @Published private(set) var visibleItems: [ClipboardItem] = []
     @Published var selectedIndex: Int = 0
@@ -68,9 +75,13 @@ final class ClipboardPanelViewModel: ObservableObject {
     }
 
     func recompute() {
-        let matches = store.searchItems(query: query, category: category)
-        // Pinned clips come first; both groups stay newest-first.
-        let filtered = matches.filter(\.isPinned) + matches.filter { !$0.isPinned }
+        // Newest first in every tab; pinning never moves a clip.
+        let filtered: [ClipboardItem]
+        switch filter {
+        case .all: filtered = store.searchItems(query: query, category: nil)
+        case .type(let type): filtered = store.searchItems(query: query, category: type)
+        case .pinned: filtered = store.searchItems(query: query, category: nil).filter(\.isPinned)
+        }
         visibleItems = filtered
         if selectedIndex >= filtered.count {
             selectedIndex = max(filtered.count - 1, 0)
@@ -79,7 +90,7 @@ final class ClipboardPanelViewModel: ObservableObject {
 
     func prepareForShowing() {
         query = ""
-        category = nil
+        filter = .all
         selectedIndex = 0
         recompute()
     }
@@ -138,7 +149,7 @@ final class ClipboardPanelViewModel: ObservableObject {
         let selected = selectedItem?.id
         store.togglePin(item.id)
         recompute()
-        // The pinned clip jumps to the front; keep the same clip selected.
+        // Unpinning removes the clip from the Pinned tab; keep the same clip selected.
         if let index = visibleItems.firstIndex(where: { $0.id == selected }) { selectedIndex = index }
     }
 

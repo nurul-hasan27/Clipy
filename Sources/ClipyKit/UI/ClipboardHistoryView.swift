@@ -44,10 +44,11 @@ struct ClipboardHistoryView: View {
     @Environment(\.colorScheme) private var colorScheme
     private var palette: Palette { colorScheme.palette }
 
-    private static let tabs: [(label: String, category: ClipboardContentType?)] = [
-        ("All", nil), ("Text", .text), ("Links", .url), ("Images", .image), ("Files", .files)
+    private static let tabs: [(label: String, filter: ClipFilter)] = [
+        ("All", .all), ("Text", .type(.text)), ("Links", .type(.url)), ("Images", .type(.image)),
+        ("Files", .type(.files)), ("Pinned", .pinned)
     ]
-    private static let tabWidth: CGFloat = 66
+    private static let tabWidth: CGFloat = 58
 
     var body: some View {
         VStack(spacing: 0) {
@@ -105,12 +106,12 @@ struct ClipboardHistoryView: View {
         }
         .padding(.leading, 11)
         .padding(.trailing, 7)
-        .frame(width: 190, height: 32)
+        .frame(width: 184, height: 32)
         .background(Capsule().fill(palette.track))
     }
 
     private var tabBar: some View {
-        let selected = Self.tabs.firstIndex { $0.category == viewModel.category } ?? 0
+        let selected = Self.tabs.firstIndex { $0.filter == viewModel.filter } ?? 0
         return ZStack(alignment: .leading) {
             Capsule().fill(palette.track)
             ControlBackground(radius: 13)
@@ -119,7 +120,7 @@ struct ClipboardHistoryView: View {
                 .animation(.spring(response: 0.36, dampingFraction: 0.72), value: selected)
             HStack(spacing: 0) {
                 ForEach(Self.tabs, id: \.label) { tab in
-                    Button { viewModel.category = tab.category } label: {
+                    Button { viewModel.filter = tab.filter } label: {
                         Text(tab.label)
                             .font(.system(size: 13, weight: .medium))
                             .fixedSize()
@@ -128,7 +129,7 @@ struct ClipboardHistoryView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Filter: \(tab.label)")
-                    .accessibilityAddTraits(viewModel.category == tab.category ? .isSelected : [])
+                    .accessibilityAddTraits(viewModel.filter == tab.filter ? .isSelected : [])
                 }
             }
         }
@@ -209,17 +210,23 @@ struct ClipboardHistoryView: View {
 
     private var emptyState: some View {
         VStack(spacing: 6) {
-            Text(store.items.isEmpty ? "Nothing copied yet" : "No clips found")
+            Text(emptyText.title)
                 .font(.system(size: 18, weight: .semibold))
-            Text(store.items.isEmpty
-                 ? "Copy something with ⌘C and it will wait for you here."
-                 : "Try a shorter word or another tab.")
+            Text(emptyText.hint)
                 .font(.system(size: 14))
                 .foregroundStyle(palette.secondary)
         }
         .frame(maxWidth: .infinity)
         .frame(height: PanelLayout.emptyHeight)
         .accessibilityElement(children: .combine)
+    }
+
+    private var emptyText: (title: String, hint: String) {
+        if store.items.isEmpty { return ("Nothing copied yet", "Copy something with ⌘C and it will wait for you here.") }
+        if viewModel.filter == .pinned, !store.items.contains(where: \.isPinned) {
+            return ("Nothing pinned yet", "Point at a clip and click its pin to keep it here.")
+        }
+        return ("No clips found", "Try a shorter word or another tab.")
     }
 
     // MARK: Looks

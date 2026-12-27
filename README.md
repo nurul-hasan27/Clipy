@@ -46,7 +46,7 @@ Install:
 - **Screenshots & recordings** — native `⌘⇧4`/`⌘⇧5` captures adopted into `~/Pictures/Clipy/Screenshots` (file-reference only, dedicated filter). `⌘⇧3` now shows the native corner preview too: drag it anywhere, or leave it and it is saved like the others.
 - **Search** — instant, case-insensitive across text, URLs, filenames and source apps.
 
-- **Filtering** — filter chips for Text / Images / Links / Files / Screenshots.
+- **Filtering** — tabs for All / Text / Links / Images / Files / Pinned. Screenshots are under Images.
 - **Duplicate handling** — same content promotes the existing entry (fingerprint via SHA-256) instead of duplicating.
 
 - **Pinning** — pinned items are never removed by history limits or retention.
@@ -79,9 +79,9 @@ Previous clipboard is restored
 
 - **Search** — just type in the panel; results filter instantly. Press `Esc` to clear.
 
-- **Filters** — click `Text` / `Images` / `Links` / `Files` / `Screenshots` chips, or combine with search.
+- **Filters** — click `Text` / `Links` / `Images` / `Files` / `Pinned`, or combine with search. Every tab shows the newest first.
 
-- **Pin** — hover a card → pin icon. An outlined pin pins; pinned cards always show a filled one, which unpins; pinned items stay at top via pinning rules and survive limits.
+- **Pin** — hover a card → pin icon. An outlined pin pins; pinned cards always show a filled one, which unpins; pinning never moves a clip. The `Pinned` tab lists them all, and they survive limits.
 
 - **Delete** — select a card → `⌫`/`⌦` removes it (when search is not focused).
 
@@ -158,7 +158,7 @@ Or step by step:
 ```bash
 swift build                 # debug build
 ./scripts/build-app.sh      # assemble build/Clipy.app (signed)
-./scripts/build-app.sh release 2.0.1   # with explicit version
+./scripts/build-app.sh release 2.1.0   # with explicit version
 open build/Clipy.app
 ```
 
@@ -181,7 +181,7 @@ swift run ClipyTests --filter=search        # subset
 For maintainers — produce a distributable disk image:
 
 ```bash
-./scripts/release.sh          # → build/Clipy.dmg (version 2.0.1, build = git rev count)
+./scripts/release.sh          # → build/Clipy.dmg (version 2.1.0, build = git rev count)
 ./scripts/release.sh 1.2.0    # → build/Clipy.dmg with CFBundleShortVersionString=1.2.0
 ./scripts/build-dmg.sh        # alias for release.sh
 ```

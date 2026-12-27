@@ -170,7 +170,7 @@ struct ClipboardCardView: View {
                 Button(action: onPin) { Glyph(art: item.isPinned ? .pinned : .pin, size: 13) }
                     .buttonStyle(MiniButtonStyle(isLit: item.isPinned))
                     .shown(isActive || item.isPinned)
-                    .help(item.isPinned ? "Pinned. Click to unpin" : "Pin to keep this clip at the top")
+                    .help(item.isPinned ? "Pinned. Click to unpin" : "Pin to keep this clip")
                 Button(action: onDelete) { Glyph(art: .trash, size: 13) }
                     .buttonStyle(MiniButtonStyle())
                     .shown(isActive)

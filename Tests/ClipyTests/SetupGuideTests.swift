@@ -87,6 +87,27 @@ final class SetupGuideTests: XCTestCase {
         XCTAssertEqual(GlobalHotkeyManager.keycaps(for: other), ["⌃", "⌥", "Space"])
     }
 
+    func testGuideReturnsAfterEachNewInstall() {
+        let name = "clipy-guide-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let first = Date(timeIntervalSince1970: 1_800_000_000), second = first.addingTimeInterval(60)
+        func finished(_ date: Date?) -> Bool { SettingsStore(defaults: defaults, installDate: date).hasCompletedWelcome }
+
+        XCTAssertFalse(finished(first))
+        SettingsStore(defaults: defaults, installDate: first).hasCompletedWelcome = true
+        XCTAssertTrue(finished(first))
+        XCTAssertFalse(finished(second))
+        XCTAssertFalse(finished(second)) // still owed until it is finished
+        SettingsStore(defaults: defaults, installDate: second).hasCompletedWelcome = true
+        XCTAssertTrue(finished(second))
+        XCTAssertTrue(finished(nil))
+
+        // Finished in 2.0.0, which didn't record the install.
+        defaults.removeObject(forKey: "welcomeInstallDate")
+        XCTAssertFalse(finished(second))
+    }
+
     static let suite = TestSuite("SetupGuideTests", instance: SetupGuideTests.self) { t in
         [
             ("testPagesRunInOrderAndEnd", { t.testPagesRunInOrderAndEnd() }),
@@ -95,7 +116,8 @@ final class SetupGuideTests: XCTestCase {
             ("testLeavingWhileTheTickShowsWins", { await t.testLeavingWhileTheTickShowsWins() }),
             ("testMacOSIsAskedOnlyTheFirstTime", { t.testMacOSIsAskedOnlyTheFirstTime() }),
             ("testShortcutIsUsedOnlyOnItsPage", { await t.testShortcutIsUsedOnlyOnItsPage() }),
-            ("testKeycapsFollowTheChosenShortcut", { t.testKeycapsFollowTheChosenShortcut() })
+            ("testKeycapsFollowTheChosenShortcut", { t.testKeycapsFollowTheChosenShortcut() }),
+            ("testGuideReturnsAfterEachNewInstall", { t.testGuideReturnsAfterEachNewInstall() })
         ]
     }
 }

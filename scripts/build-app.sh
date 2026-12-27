@@ -10,7 +10,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 
 # Usage: ./scripts/build-app.sh [release|debug] [version]
-#   version overrides CFBundleShortVersionString (default 2.0.0)
+#   version overrides CFBundleShortVersionString (default 2.0.1)
 CONFIG="${1:-release}"
 # Support calling with just a version: ./scripts/build-app.sh 1.2.3
 if [[ "$CONFIG" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
@@ -35,7 +35,7 @@ if [ -n "${VERSION_OVERRIDE:-}" ]; then
 elif [ -n "${CLIPY_VERSION:-}" ]; then
     VERSION="$CLIPY_VERSION"
 else
-    VERSION="2.0.0"
+    VERSION="2.0.1"
 fi
 BUILD="$(git -C "$PROJECT_ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
 

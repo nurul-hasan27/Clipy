@@ -125,7 +125,7 @@ Buttons switch pages directly; the glass window resizes per page (`SettingsCateg
 
 ### 6b. Setup guide (`SetupGuide`)
 
-`SetupGuide` holds the first-launch logic (page order, permission, trying the shortcut) and is unit-tested; `SetupGuideController` owns the window and the cat. While the guide shows, it checks Accessibility every 0.5 s and moves on by itself once granted. On the shortcut page the guide answers the global shortcut instead of the panel. Closed early, it returns at the next launch.
+`SetupGuide` holds the first-launch logic (page order, permission, trying the shortcut) and is unit-tested; `SetupGuideController` owns the window and the cat. While the guide shows, it checks Accessibility every 0.5 s and moves on by itself once granted. On the shortcut page the guide answers the global shortcut instead of the panel. Closed early, it returns at the next launch. It also opens after every new install, including updates: `SettingsStore` remembers the date macOS recorded for the copy of the app the guide was finished in.
 
 ### 7. Paste flow (`PasteService`)
 

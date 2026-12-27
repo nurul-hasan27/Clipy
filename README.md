@@ -23,7 +23,7 @@ Install:
 2. Double-click `Clipy.dmg` to open it.
 3. Drag `Clipy.app` to `Applications`.
 4. Launch `Clipy` from `Applications` (or Spotlight).
-5. Follow the setup guide: it explains privacy, helps you allow pasting (Accessibility), and lets you try `⌘⇧V`. To see it again, run `open clipy://guide`.
+5. Follow the setup guide, which opens after every new install: it explains privacy, helps you allow pasting (Accessibility), and lets you try `⌘⇧V`. To see it again, run `open clipy://guide`.
 
 
 > **macOS stops Clipy?** This build isn't notarized yet, so Apple hasn't checked it. Open Clipy once and close the warning, then go to **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**. No such button? Open Clipy again first; it goes away after about an hour. Clipy needs a Mac with Apple silicon.
@@ -158,7 +158,7 @@ Or step by step:
 ```bash
 swift build                 # debug build
 ./scripts/build-app.sh      # assemble build/Clipy.app (signed)
-./scripts/build-app.sh release 2.0.0   # with explicit version
+./scripts/build-app.sh release 2.0.1   # with explicit version
 open build/Clipy.app
 ```
 
@@ -181,7 +181,7 @@ swift run ClipyTests --filter=search        # subset
 For maintainers — produce a distributable disk image:
 
 ```bash
-./scripts/release.sh          # → build/Clipy.dmg (version 2.0.0, build = git rev count)
+./scripts/release.sh          # → build/Clipy.dmg (version 2.0.1, build = git rev count)
 ./scripts/release.sh 1.2.0    # → build/Clipy.dmg with CFBundleShortVersionString=1.2.0
 ./scripts/build-dmg.sh        # alias for release.sh
 ```

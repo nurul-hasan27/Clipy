@@ -45,7 +45,27 @@ final class SettingsStore: ObservableObject {
             defaults.set(data, forKey: "hotkey")
         }
     } }
-    @Published var hasCompletedWelcome: Bool { didSet { defaults.set(hasCompletedWelcome, forKey: "hasCompletedWelcome") } }
+    /// Whether the setup guide was finished in this install of the app. Putting
+    /// a new copy in Applications makes it false again.
+    @Published var hasCompletedWelcome: Bool { didSet {
+        defaults.set(hasCompletedWelcome, forKey: "hasCompletedWelcome")
+        defaults.set(installDate, forKey: "welcomeInstallDate")
+    } }
+    private let installDate: Date?
+
+    /// When this copy of the app was put in its folder. Nil when macOS runs it
+    /// from a temporary place, where the date says nothing about the install.
+    nonisolated static func installDate(of bundle: URL = Bundle.main.bundleURL) -> Date? {
+        guard !bundle.path.contains("/AppTranslocation/") else { return nil }
+        return try? bundle.resourceValues(forKeys: [.addedToDirectoryDateKey]).addedToDirectoryDate
+    }
+
+    private static func guideFinished(_ defaults: UserDefaults, installDate: Date?) -> Bool {
+        guard defaults.bool(forKey: "hasCompletedWelcome") else { return false }
+        guard let installDate else { return true }
+        guard let finished = defaults.object(forKey: "welcomeInstallDate") as? Date else { return false }
+        return abs(finished.timeIntervalSince(installDate)) < 1
+    }
 
     // MARK: The cat
 
@@ -82,8 +102,9 @@ final class SettingsStore: ObservableObject {
     /// no-preference users default to ON; existing preferences are preserved.
     private let hadStoredLaunchPreference: Bool
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, installDate: Date? = SettingsStore.installDate()) {
         self.defaults = defaults
+        self.installDate = installDate
 
         let hotkeyData = defaults.data(forKey: "hotkey")
         let decodedHotkey = hotkeyData.flatMap { try? JSONDecoder().decode(GlobalHotkeyManager.Shortcut.self, from: $0) }
@@ -97,7 +118,7 @@ final class SettingsStore: ObservableObject {
         let retention = defaults.object(forKey: "retentionDays") as? Int ?? 0
         self.retentionDays = retention == 0 ? nil : retention
         self.excludedApps = defaults.stringArray(forKey: "excludedApps") ?? []
-        self.hasCompletedWelcome = defaults.bool(forKey: "hasCompletedWelcome")
+        self.hasCompletedWelcome = Self.guideFinished(defaults, installDate: installDate)
         self.showCat = defaults.object(forKey: "showCat") as? Bool ?? true
         self.catCoat = CatCoatChoice(rawValue: defaults.string(forKey: "catCoat") ?? "") ?? .auto
         self.catMode = CatMode(rawValue: defaults.string(forKey: "catMode") ?? "") ?? .random

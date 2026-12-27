@@ -269,15 +269,7 @@ final class ClipboardStore: ObservableObject {
 
     func searchItems(query: String, category: ClipboardContentType?) -> [ClipboardItem] {
         var result = items
-        if let category {
-            if category == .text {
-                result = result.filter { $0.type == .text || $0.type == .richText }
-            } else if category == .files {
-                result = result.filter { $0.type == .files }
-            } else {
-                result = result.filter { $0.type == category }
-            }
-        }
+        if let category { result = result.filter { category.includes($0.type) } }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             let q = trimmed.lowercased()

@@ -1,6 +1,6 @@
 import AppKit
 
-/// Handles clipy:// URL scheme: clipy://toggle, clipy://settings
+/// Handles clipy:// URL scheme: clipy://toggle, clipy://settings, clipy://guide
 /// (also used for automated verification of the panel).
 @MainActor
 final class URLSchemeHandler {
@@ -11,6 +11,7 @@ final class URLSchemeHandler {
 
     static func install(toggle: @escaping () -> Void,
                         settings: @escaping () -> Void,
+                        guide: @escaping () -> Void,
                         diagnosticPaste: @escaping () -> Void = {},
                         diagnosticKeyV: @escaping () -> Void = {}) {
         let manager = NSAppleEventManager.shared()
@@ -20,6 +21,7 @@ final class URLSchemeHandler {
                                 andEventID: AEEventID(kAEGetURL))
         URLSchemeTarget.shared.onToggle = toggle
         URLSchemeTarget.shared.onSettings = settings
+        URLSchemeTarget.shared.onGuide = guide
         URLSchemeTarget.shared.onDiagnosticPaste = diagnosticPaste
         URLSchemeTarget.shared.onDiagnosticKeyV = diagnosticKeyV
     }
@@ -30,6 +32,7 @@ final class URLSchemeTarget: NSObject {
     static let shared = URLSchemeTarget()
     var onToggle: (() -> Void)?
     var onSettings: (() -> Void)?
+    var onGuide: (() -> Void)?
     var onDiagnosticPaste: (() -> Void)?
     var onDiagnosticKeyV: (() -> Void)?
 
@@ -41,6 +44,8 @@ final class URLSchemeTarget: NSObject {
             onToggle?()
         case "settings", "preferences":
             onSettings?()
+        case "guide":
+            onGuide?()
         case "diag-paste":
             guard URLSchemeHandler.diagnosticsEnabled else {
                 AppLogger.ui.warning("diag-paste ignored: diagnostics disabled")

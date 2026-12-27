@@ -23,18 +23,15 @@ Install:
 2. Double-click `Clipy.dmg` to open it.
 3. Drag `Clipy.app` to `Applications`.
 4. Launch `Clipy` from `Applications` (or Spotlight).
-5. Grant **Accessibility** permission when prompted (see Permissions below).
-6. Press `⌘⇧V` anywhere to open Clipy.
+5. Follow the setup guide: it explains privacy, helps you allow pasting (Accessibility), and lets you try `⌘⇧V`. To see it again, run `open clipy://guide`.
 
 
-> **Unsigned app?** This build is ad-hoc signed and not notarized (no paid Apple Developer Program). On first launch macOS may show *“Clipy can’t be opened because it was not downloaded from the App Store”* or *“Apple could not verify Clipy is free of malware”*.
->
-> Fix: **Right-click `Clipy.app` → Open → Open**, or **System Settings → Privacy & Security → Open Anyway**. This is normal for non-notarized apps and only needed once.
-
+> **macOS stops Clipy?** This build isn't notarized yet, so Apple hasn't checked it. Open Clipy once and close the warning, then go to **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**. No such button? Open Clipy again first; it goes away after about an hour. Clipy needs a Mac with Apple silicon.
 
 ## Features
 
 - **Automatic clipboard history** — every change is captured: plain text, rich text (RTF/HTML with plain-text fallback), URLs, images, copied files/folders, screenshots/screen recordings, and generic pasteboard data.
+- **Clip types at a glance** — each tile is tinted and labelled Text, Rich text, Link, Image, Screenshot, File, Code or Colour. Colour: the whole clip is a colour value. Code: marked as code by the web page, copied from a terminal or editor, or reads like code. Rich text: formatting varies within the clip. Detection runs on your Mac.
 
 - **Text** — UTF-8/UTF-16, CR normalization; URLs typed as bare text are recognized as links.
 
@@ -46,7 +43,7 @@ Install:
 
 - **Copied files/folders** — multi-file copies via `public.file-url`, Finder-compatible (`NSFilenamesPboardType`), Quick Look thumbnails.
 
-- **Screenshots & recordings** — native `⌘⇧4`/`⌘⇧5` captures adopted into `~/Pictures/Clipy/Screenshots` (file-reference only, teal accent, dedicated filter).
+- **Screenshots & recordings** — native `⌘⇧4`/`⌘⇧5` captures adopted into `~/Pictures/Clipy/Screenshots` (file-reference only, dedicated filter). `⌘⇧3` now shows the native corner preview too: drag it anywhere, or leave it and it is saved like the others.
 - **Search** — instant, case-insensitive across text, URLs, filenames and source apps.
 
 - **Filtering** — filter chips for Text / Images / Links / Files / Screenshots.
@@ -84,27 +81,28 @@ Previous clipboard is restored
 
 - **Filters** — click `Text` / `Images` / `Links` / `Files` / `Screenshots` chips, or combine with search.
 
-- **Pin** — hover a card → pin icon; pinned items stay at top via pinning rules and survive limits.
+- **Pin** — hover a card → pin icon. An outlined pin pins; pinned cards always show a filled one, which unpins; pinned items stay at top via pinning rules and survive limits.
 
 - **Delete** — select a card → `⌫`/`⌦` removes it (when search is not focused).
 
-- **Pause** — menu bar → *Pause* stops monitoring; no new items captured until resumed.
+- **Pause** — Settings → Privacy → turn off *Save what I copy*; nothing you copy is recorded until you turn it back on.
 
-- **Clear** — menu bar → *Clear* or Settings → Maintenance → Clear history.
+- **Clear** — Settings → Maintenance → Clear History.
 
-- **Settings** — menu bar → *Settings* (or `clipy://settings`) to change hotkey, appearance, limits, exclusions, retention.
+- **Cat** — Settings → Cat: choose its colour, let its mood be random on every open (default), follow the time of day or stay the same, or hide it.
+- **Settings** — menu bar → *Settings*, `⌘,` in the panel (or `clipy://settings`) to change hotkey, appearance, limits, exclusions, retention.
 
-- **Change shortcut** — Settings → General → Hotkey, press new combination.
+- **Change shortcut** — Settings → General → Global shortcut, press new combination.
 
 ## Permissions
 
 | Permission | Required for | If denied |
 |---|---|---|
-| **Accessibility** | Sending the synthetic `⌘V` that pastes into your apps (and `⌘⇧3` focused-display suppression via `CGEventTap`). | Selecting an item still **copies** it to the clipboard; Clipy shows a hint toast. Grant in **System Settings → Privacy & Security → Accessibility** (or via the in-app button). |
-| **Screen Recording** | Only for `⌘⇧3` focused-display screenshot takeover (preflighted via `CGPreflightScreenCaptureAccess`). Not needed for normal clipboard. | Normal clipboard history and `⌘⇧V` paste work; `⌘⇧3` takeover shows a toast and prompts to grant. |
+| **Accessibility** | Sending the synthetic `⌘V` that pastes into your apps (and, with several displays, letting `⌘⇧3` capture only the one in use via `CGEventTap`). | Selecting an item still **copies** it to the clipboard; Clipy shows a hint toast. Grant in **System Settings → Privacy & Security → Accessibility** (or via the in-app button). |
+| **Screen Recording** | Optional. With several displays, lets `⌘⇧3` capture only the one you're using. Not needed for clipboard history. | `⌘⇧3` works the normal macOS way (one shot per display), still with the corner preview. |
 | **Full Disk Access** | *Not required by Clipy.* | — |
 
-> **Note for rebuilds:** the app is ad-hoc signed, so macOS identifies each build by its `cdhash`. After rebuilding you may need to re-tick Clipy in System Settings → Accessibility — the app reminds you if paste stops working.
+> **Note for rebuilds:** `build-app.sh` signs with this Mac's Developer ID certificate if there is one, so permissions survive rebuilds. Without one it signs ad-hoc, and you must remove and re-add Clipy in System Settings → Accessibility after each rebuild.
 
 ## Privacy
 
@@ -118,7 +116,7 @@ Clipboard contents are extremely sensitive. Clipy is built so that it *cannot* l
 
 - **Optional app exclusions.** Settings → Privacy → Exclude apps (e.g. password managers) from capture.
 
-- **Pause anytime.** Menu bar → *Pause* stops monitoring instantly; resume from the same menu.
+- **Pause anytime.** Settings → Privacy → *Save what I copy* stops recording instantly.
 
 ## Storage
 
@@ -159,8 +157,8 @@ Or step by step:
 
 ```bash
 swift build                 # debug build
-./scripts/build-app.sh      # assemble build/Clipy.app (ad-hoc signed)
-./scripts/build-app.sh release 1.0.0   # with explicit version
+./scripts/build-app.sh      # assemble build/Clipy.app (signed)
+./scripts/build-app.sh release 2.0.0   # with explicit version
 open build/Clipy.app
 ```
 
@@ -183,7 +181,7 @@ swift run ClipyTests --filter=search        # subset
 For maintainers — produce a distributable disk image:
 
 ```bash
-./scripts/release.sh          # → build/Clipy.dmg (version 1.0.0, build = git rev count)
+./scripts/release.sh          # → build/Clipy.dmg (version 2.0.0, build = git rev count)
 ./scripts/release.sh 1.2.0    # → build/Clipy.dmg with CFBundleShortVersionString=1.2.0
 ./scripts/build-dmg.sh        # alias for release.sh
 ```
@@ -194,19 +192,25 @@ What it does:
 
 2. Builds Clipy in release mode (`swift build -c release --product Clipy`).
 
-3. Assembles `build/Clipy.app` (writes `Info.plist`, `PkgInfo`, copies binary & `AppIcon.icns`, ad-hoc `codesign`).
+3. Assembles `build/Clipy.app` (writes `Info.plist`, `PkgInfo`, copies binary & `AppIcon.icns`, `codesign`).
 
 4. Validates the bundle (`codesign --verify`, `spctl` informational).
 
-5. Stages `Clipy.app` + `Applications → /Applications` symlink in a temp directory.
+5. Stages `Clipy.app`, the `Applications → /Applications` symlink and the window picture in a temp directory.
 
-6. Creates `build/Clipy.dmg` via `hdiutil create -volname Clipy -format UDZO`.
+6. Creates a writable disk image, has Finder arrange its window (`scripts/arrange-installer.applescript`; your terminal needs permission to control Finder), then compresses it to `build/Clipy.dmg`.
 
 7. Verifies the DMG (`hdiutil imageinfo`, mount + check contents, `readlink`).
 
 8. Keeps a persistent staging copy at `build/dmg/` for inspection.
 
 Output is always `build/Clipy.dmg`. The script uses only macOS built-ins (`swift`, `hdiutil`, `ditto`, `codesign`, `spctl`, `ln`, `cp`, `mktemp`) and fails cleanly on error (`set -euo pipefail`).
+
+The window picture comes from `Resources/Installer/background.html`; after changing it, run `./scripts/make-installer-background.sh`.
+
+## Website
+
+`website/` is the Clipy site: plain HTML, CSS and JavaScript with no build step. Open `website/index.html` to preview it, or upload the folder to any static host.
 
 ## Technical Overview
 
@@ -234,7 +238,7 @@ See `DEVELOPMENT.md` for full architecture and decisions.
 
 ## Known Limitations
 
-- **Ad-hoc / non-notarized** — Gatekeeper shows a warning on first launch; use Right-click → Open. Accessibility grants don’t survive rebuilds (re-tick after rebuilding).
+- **Ad-hoc / non-notarized** — Gatekeeper shows a warning on first launch; use Right-click → Open. Accessibility grants don’t survive ad-hoc rebuilds.
 
 - **Accessibility required** for automatic `⌘V` paste; without it Clipy falls back to copy-only with a toast.
 

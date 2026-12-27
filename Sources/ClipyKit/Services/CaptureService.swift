@@ -28,9 +28,11 @@ struct CapturedMedia: Sendable {
 /// Pure focused-display selection for ⌘⇧3 — value-type based so multi-monitor
 /// arrangements are unit-testable without live NSScreen/CGWindow data.
 ///
-/// Rule: the capture target is the ENTIRE display containing the frontmost
-/// window of the frontmost application (not the window bounds). Fallbacks:
-/// screen under the mouse cursor, then primary screen.
+/// Rule: the capture target is the ENTIRE display the user last worked on.
+/// When the pointer was used last that is the display under it; when the
+/// keyboard was used last it is the display containing the frontmost window of
+/// the frontmost application. Each falls back to the other, then to the
+/// primary screen.
 enum FocusedDisplayResolver {
 
     /// One on-screen, layer-0 window. `bounds` uses CGWindow coordinates
@@ -48,8 +50,14 @@ enum FocusedDisplayResolver {
                              frontmostPID: pid_t?,
                              screens: [CGRect],
                              primaryHeight: CGFloat,
-                             mouseLocation: CGPoint?) -> CGRect? {
+                             mouseLocation: CGPoint?,
+                             pointerUsedLast: Bool = false) -> CGRect? {
         guard !screens.isEmpty else { return nil }
+        // NSMouseInRect gives the row shared by stacked displays to one of them.
+        let underPointer = mouseLocation.flatMap { point in
+            screens.first { NSMouseInRect(point, $0, false) }
+        }
+        if pointerUsedLast, let underPointer { return underPointer }
 
         // 1. Frontmost window of the frontmost application → its display.
         //    The window list is already ordered front to back; ignore tiny
@@ -67,13 +75,7 @@ enum FocusedDisplayResolver {
             }
         }
         // 2. No usable focused window → display under the cursor.
-        if let mouseLocation,
-           let match = screens.first(where: {
-               $0.minX <= mouseLocation.x && mouseLocation.x <= $0.maxX &&
-               $0.minY <= mouseLocation.y && mouseLocation.y <= $0.maxY
-           }) {
-            return match
-        }
+        if let underPointer { return underPointer }
         return screens.first
     }
 
@@ -81,6 +83,32 @@ enum FocusedDisplayResolver {
     /// `screencapture -R x,y,w,h` expects.
     static func screencaptureRegion(forNSFrame f: CGRect, primaryHeight: CGFloat) -> CGRect {
         CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height)
+    }
+}
+
+/// Remembers where the pointer was at the last key press, to tell whether the
+/// user has since moved on to the mouse. Keeps no key codes or text.
+struct PointerActivity {
+    /// Movement below this is a nudge of the desk, not a change of display.
+    static let nudge: CGFloat = 40
+
+    private var typedAt: (point: CGPoint, date: Date)?
+
+    mutating func keyPressed(pointer: CGPoint, now: Date = Date()) {
+        typedAt = (pointer, now)
+    }
+
+    /// `sinceClickOrScroll`: seconds since the last mouse button or wheel event.
+    func pointerUsedLast(pointer: CGPoint, sinceClickOrScroll: TimeInterval, now: Date = Date()) -> Bool {
+        guard let typedAt else { return true }
+        if hypot(pointer.x - typedAt.point.x, pointer.y - typedAt.point.y) > Self.nudge { return true }
+        return sinceClickOrScroll < now.timeIntervalSince(typedAt.date)
+    }
+
+    static func secondsSinceClickOrScroll() -> TimeInterval {
+        [CGEventType.leftMouseDown, .rightMouseDown, .scrollWheel]
+            .map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }
+            .min() ?? .infinity
     }
 }
 
@@ -121,9 +149,6 @@ final class CaptureService {
     /// Test hook: overrides the managed folder location so tests never touch
     /// the user's real `~/Pictures` directory.
     var managedFolderOverride: URL?
-
-    /// Shown when ⌘⇧3 is pressed before Screen Recording permission was granted.
-    var onScreenRecordingPermissionNeeded: (() -> Void)?
 
     // MARK: Init
 
@@ -409,69 +434,56 @@ final class CaptureService {
 
     // MARK: Focused-display capture (⌘⇧3)
 
-    /// Captures ONLY the display containing the focused window of the
-    /// frontmost application (the entire display, not the window bounds),
-    /// saves it into the managed folder with a native-style name and runs the
-    /// standard adoption pipeline (file reference on clipboard + one
-    /// Screenshot history item).
+    /// Captures ONLY the display in use (see `FocusedDisplayResolver`) and
+    /// hands the result to macOS's own floating preview, exactly like ⌘⇧4:
+    /// it can be dragged, marked up or swiped away. If it is left alone macOS
+    /// writes the file to its save location, where the watcher adopts it into
+    /// the managed folder, the clipboard and the history.
     ///
-    /// The keystroke itself is intercepted system-wide by GlobalHotkeyManager
-    /// (RegisterEventHotKey consumes ⌘⇧3), which is what prevents Apple's
-    /// native capture-every-display flow from additionally running.
+    /// Only used when `shouldTakeOverFullScreenShortcut` is true; otherwise
+    /// the native ⌘⇧3 runs untouched.
     @discardableResult
-    func captureFocusedScreen() async -> Bool {
-        guard let destDir = ensureManagedFolder() else { return false }
-
-        // Screen Recording TCC preflight. Until granted, the capture tool
-        // cannot read pixels; surface the requirement instead of failing
-        // silently. CGRequestScreenCaptureAccess shows the system prompt.
-        if !CGPreflightScreenCaptureAccess() {
-            CGRequestScreenCaptureAccess()
-            AppLogger.capture.notice("Focused-display capture blocked: Screen Recording permission not granted")
-            onScreenRecordingPermissionNeeded?()
-            return false
-        }
+    func captureFocusedScreen(pointerUsedLast: Bool) async -> Bool {
+        // The save location may have changed since we started watching.
+        rescan()
 
         // Gather live inputs (cheap reads) on the main actor…
         let screens = NSScreen.screens.map(\.frame)
         let primaryHeight = NSScreen.screens.first { $0.frame.origin == .zero }?.frame.height
             ?? NSScreen.screens.first?.frame.height
             ?? 0
-        let windows = Self.liveOnScreenWindows()
-        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let mouse = NSEvent.mouseLocation
-
         guard let nsFrame = FocusedDisplayResolver.displayFrame(
-            windowsFrontToBack: windows,
-            frontmostPID: frontPID,
+            windowsFrontToBack: Self.liveOnScreenWindows(),
+            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
             screens: screens,
             primaryHeight: primaryHeight,
-            mouseLocation: mouse
+            mouseLocation: NSEvent.mouseLocation,
+            pointerUsedLast: pointerUsedLast
         ) else {
             AppLogger.capture.error("Focused-display capture skipped: no display resolved")
             return false
         }
-        AppLogger.capture.info("Focused display selected frame=\(nsFrame.debugDescription, privacy: .public)")
-
-        let stamp = Self.captureTimestamp()
-        let dest = Self.uniqueDestination(for: "Screenshot \(stamp).png", in: destDir)
+        AppLogger.capture.info("Focused display selected frame=\(nsFrame.debugDescription, privacy: .public) by=\(pointerUsedLast ? "pointer" : "active window", privacy: .public)")
         let region = FocusedDisplayResolver.screencaptureRegion(forNSFrame: nsFrame, primaryHeight: primaryHeight)
 
-        // …then run the system screencapture tool off-main. Using Apple's own
-        // tool keeps Screen-Recording-permission semantics identical to the
-        // native flow (the CLI is exempt from the per-app TCC prompt).
-        let ok = (try? await Task.detached(priority: .userInitiated) {
-            try Self.runScreencapture(region: region, output: dest)
-        }.value) != nil
-
-        guard ok, FileManager.default.fileExists(atPath: dest.path) else {
-            AppLogger.capture.error("Focused-display capture failed (screencapture tool)")
+        // …then run the system screencapture tool off-main.
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try Self.runScreencapture(region: region)
+            }.value
+            return true
+        } catch {
+            AppLogger.capture.error("Focused-display capture failed: \(error.localizedDescription, privacy: .public)")
             return false
         }
-        AppLogger.capture.info("Focused-display capture saved name=\(dest.lastPathComponent, privacy: .public)")
+    }
 
-        await ingest(CapturedMedia(url: dest, kind: .screenshot))
-        return true
+    /// Whether Clipy should replace the native ⌘⇧3. It only improves on it
+    /// with several displays (native captures all of them), and it can only do
+    /// so with Screen Recording access. In every other case the keystroke is
+    /// left to macOS, so ⌘⇧3 always takes a screenshot.
+    nonisolated static func shouldTakeOverFullScreenShortcut(displayCount: Int, canRecordScreen: Bool) -> Bool {
+        displayCount > 1 && canRecordScreen
     }
 
     /// On-screen, layer-0 windows ordered front-to-back (bounds only — no
@@ -494,32 +506,25 @@ final class CaptureService {
         return hits
     }
 
-    /// Runs `/usr/sbin/screencapture -x -R l,t,w,h out.png` (silent, region =
-    /// one whole display in top-left-origin global coordinates).
-    nonisolated static func runScreencapture(region: CGRect, output: URL) throws {
+    /// Arguments for a one-display capture that ends in the floating preview.
+    /// `-u` presents the preview and ignores the output path, but the tool
+    /// still insists on being given one.
+    nonisolated static func screencaptureArguments(region: CGRect) -> [String] {
+        ["-u",
+         "-R\(Int(region.minX)),\(Int(region.minY)),\(Int(region.width)),\(Int(region.height))",
+         FileManager.default.temporaryDirectory.appendingPathComponent("clipy-unused.png").path]
+    }
+
+    nonisolated static func runScreencapture(region: CGRect) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        process.arguments = [
-            "-x",
-            "-R\(Int(region.minX)),\(Int(region.minY)),\(Int(region.width)),\(Int(region.height))",
-            output.path
-        ]
+        process.arguments = screencaptureArguments(region: region)
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw NSError(domain: "com.clipy.capture", code: Int(process.terminationStatus),
                           userInfo: [NSLocalizedDescriptionKey: "screencapture exited non-zero"])
         }
-    }
-
-    /// Native-style timestamp for generated capture names
-    /// ("2026-08-26 at 14.32.11").
-    nonisolated static func captureTimestamp(date: Date = Date(), calendar: Calendar = .current) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.calendar = calendar
-        f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        return f.string(from: date)
     }
 
     // MARK: Ownership

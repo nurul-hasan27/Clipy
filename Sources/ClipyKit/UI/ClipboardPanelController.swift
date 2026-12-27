@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Borderless, non-activating floating panel that hosts the clipboard history UI.
@@ -11,6 +12,10 @@ final class ClipboardPanelController {
 
     private let panel: ClipboardPanel
     private let viewModel: ClipboardPanelViewModel
+    private let settings: SettingsStore
+    private let cat: CatCompanion
+    private let shadow: SoftShadow
+    private var layoutObserver: AnyCancellable?
     private var showToken = 0
     /// Holds event monitors in a non-actor-isolated box so deinit can remove them.
     private final class MonitorBox {
@@ -26,11 +31,12 @@ final class ClipboardPanelController {
 
     var isVisible: Bool { panel.isVisible }
 
-    init(viewModel: ClipboardPanelViewModel, store: ClipboardStore) {
+    init(viewModel: ClipboardPanelViewModel, store: ClipboardStore, settings: SettingsStore) {
         self.viewModel = viewModel
+        self.settings = settings
 
         panel = ClipboardPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 780, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: PanelLayout.width, height: 520),
             styleMask: [.borderless, .nonactivatingPanel, .utilityWindow],
             backing: .buffered,
             defer: false
@@ -38,7 +44,6 @@ final class ClipboardPanelController {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.level = .floating
-        panel.hasShadow = true
         panel.isMovableByWindowBackground = false
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -48,12 +53,15 @@ final class ClipboardPanelController {
         let hostingView = NSHostingView(rootView: ClipboardHistoryView(
             viewModel: viewModel,
             store: store,
+            settings: settings,
             accessibility: accessibilityMonitor,
             showToken: 0
         ))
         hostingView.autoresizingMask = [.width, .height]
         hostingView.sizingOptions = []
         panel.contentView = hostingView
+        cat = CatCompanion(host: panel, settings: settings)
+        shadow = SoftShadow(host: panel, radius: PanelLayout.corner)
 
         viewModel.onPaste = { [weak self] in
             self?.hide()
@@ -76,6 +84,13 @@ final class ClipboardPanelController {
                 self?.hide()
             }
         }
+        // The panel hugs its content as search, tabs or deletions change it.
+        layoutObserver = Publishers.CombineLatest(
+            viewModel.$visibleItems.map(\.count).removeDuplicates(),
+            accessibilityMonitor.$isTrusted.removeDuplicates()
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.fitToContent() }
     }
 
     // MARK: Show / hide
@@ -102,15 +117,23 @@ final class ClipboardPanelController {
             hosting.rootView = ClipboardHistoryView(
                 viewModel: viewModel,
                 store: hosting.rootView.store,
+                settings: settings,
                 accessibility: accessibilityMonitor,
                 showToken: showToken
             )
         }
 
-        positionPanel()
+        accessibilityMonitor.refresh()
+        let frame = targetFrame()
+        // Drops in from slightly above and settles, like the design.
+        let lift: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 14
+        panel.setFrame(frame.offsetBy(dx: 0, dy: lift), display: true)
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         panel.makeKey()
+        shadow.show()
+        settings.drawRandomCat()
+        cat.show()
 
         // Deterministic next-tick check: did anything move the panel after
         // presentation? (Scheduling, not a delay — runs once on the main queue.)
@@ -121,12 +144,16 @@ final class ClipboardPanelController {
         }
 
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.14
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            context.duration = 0.28
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 1.35, 0.45, 1)
             panel.animator().alphaValue = 1
+            panel.animator().setFrame(frame, display: true)
+            cat.fade(to: 1)
+            shadow.fade(to: 1)
         }, completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.isAnimating = false
+                self?.fitToContent() // anything that changed mid-animation
             }
         })
 
@@ -142,9 +169,13 @@ final class ClipboardPanelController {
             context.duration = 0.10
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
+            cat.fade(to: 0)
+            shadow.fade(to: 0)
         }, completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.cat.hide()
+                self.shadow.hide()
                 self.panel.orderOut(nil)
                 self.panel.alphaValue = 1
                 self.isAnimating = false
@@ -155,31 +186,50 @@ final class ClipboardPanelController {
 
     // MARK: Positioning (multi-monitor aware)
 
+    private var contentHeight: CGFloat {
+        PanelLayout.height(itemCount: viewModel.visibleItems.count, columns: viewModel.columns,
+                           showsBanner: !accessibilityMonitor.isTrusted)
+    }
+
     /// Sizing + placement. The screen is chosen by pointer location (never
     /// hardcoded to the primary display); the frame is computed by the pure
-    /// `PanelPositioning` component and applied atomically.
-    private func positionPanel() {
+    /// `PanelPositioning` component.
+    private func targetFrame() -> NSRect {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
             ?? NSScreen.main
             ?? NSScreen.screens.first
-        guard let screen else { return }
+        guard let screen else { return panel.frame }
 
-        let visible = screen.visibleFrame
-        let width = min(780, visible.width - 48)
-        let rows = CGFloat((viewModel.visibleItems.count + max(viewModel.columns, 1) - 1) / max(viewModel.columns, 1))
-        let gridHeight = min(rows, 2.6) * (168 + 12) + 12
-        let chrome: CGFloat = 118 // header + filters + footer + padding
-        let height = min(max(gridHeight + chrome, 300), visible.height - 60)
-
-        let frameBefore = panel.frame
-        let frame = PanelPositioning.frame(mouse: mouse,
-                                           visibleFrame: visible,
-                                           panelSize: CGSize(width: width, height: height))
-        panel.setFrame(frame, display: true)
+        var visible = screen.visibleFrame
+        // Keep the cat below the menu bar.
+        if settings.showCat { visible.size.height -= CatCompanion.rise - PanelPositioning.defaultScreenMargin }
+        let size = CGSize(width: min(PanelLayout.width, visible.width - 48),
+                          height: min(contentHeight, visible.height - 24))
+        let frame = PanelPositioning.frame(mouse: mouse, visibleFrame: visible, panelSize: size)
         // Runtime geometry trace — coordinates only, never clipboard content.
-        AppLogger.ui.info("Popup positioning mouse=\(mouse.debugDescription, privacy: .public) screen=\(screen.localizedName, privacy: .public) screenFrame=\(screen.frame.debugDescription, privacy: .public) visibleFrame=\(visible.debugDescription, privacy: .public)")
-        AppLogger.ui.info("Popup geometry frameBefore=\(frameBefore.debugDescription, privacy: .public) calculatedFrame=\(frame.debugDescription, privacy: .public) size=\(CGSize(width: width, height: height).debugDescription, privacy: .public) items=\(self.viewModel.visibleItems.count, privacy: .public) columns=\(self.viewModel.columns, privacy: .public)")
+        AppLogger.ui.info("Popup geometry mouse=\(mouse.debugDescription, privacy: .public) screen=\(screen.localizedName, privacy: .public) visibleFrame=\(visible.debugDescription, privacy: .public) frame=\(frame.debugDescription, privacy: .public) items=\(self.viewModel.visibleItems.count, privacy: .public)")
+        return frame
+    }
+
+    /// Resizes the visible panel to its content, keeping the top edge (and the
+    /// cat sitting on it) where it is.
+    private func fitToContent() {
+        guard panel.isVisible, !isAnimating else { return }
+        let current = panel.frame
+        let bottom = (panel.screen ?? NSScreen.main)?.visibleFrame.minY ?? 0
+        let height = contentHeight
+        var top = current.maxY
+        if top - height < bottom + PanelPositioning.defaultScreenMargin {
+            // No room to grow downwards: move up only as far as needed.
+            top = min(bottom + PanelPositioning.defaultScreenMargin + height,
+                      (panel.screen?.visibleFrame.maxY ?? top) - (settings.showCat ? CatCompanion.rise : PanelPositioning.defaultScreenMargin))
+        }
+        let fitted = min(height, top - bottom - PanelPositioning.defaultScreenMargin)
+        let frame = NSRect(x: current.minX, y: top - fitted, width: current.width, height: fitted)
+        guard frame != current else { return }
+        panel.setFrame(frame, display: true)
+        cat.show()
     }
 
     // MARK: Keyboard handling
@@ -217,6 +267,13 @@ final class ClipboardPanelController {
 
     private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         guard panel.isVisible, panel.isKeyWindow else { return event }
+
+        // ⌘, opens Settings, as everywhere on the Mac.
+        if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+           event.charactersIgnoringModifiers == "," {
+            viewModel.onOpenSettings?()
+            return nil
+        }
 
         let searchIsFocused = isSearchFieldFocused()
         let action = PanelKeyboardRouter.action(

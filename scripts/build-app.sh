@@ -1,5 +1,8 @@
 #!/bin/bash
-# Builds the Clipy.app bundle (release, ad-hoc signed).
+# Builds and signs the Clipy.app bundle.
+# Signing: uses CLIPY_SIGN_IDENTITY if set ("-" = ad-hoc), else this Mac's
+# "Developer ID Application" certificate, else ad-hoc. A certificate keeps the
+# app's identity stable, so macOS permissions survive rebuilds.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -7,7 +10,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 
 # Usage: ./scripts/build-app.sh [release|debug] [version]
-#   version overrides CFBundleShortVersionString (default 1.0.0)
+#   version overrides CFBundleShortVersionString (default 2.0.0)
 CONFIG="${1:-release}"
 # Support calling with just a version: ./scripts/build-app.sh 1.2.3
 if [[ "$CONFIG" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
@@ -32,7 +35,7 @@ if [ -n "${VERSION_OVERRIDE:-}" ]; then
 elif [ -n "${CLIPY_VERSION:-}" ]; then
     VERSION="$CLIPY_VERSION"
 else
-    VERSION="1.0.0"
+    VERSION="2.0.0"
 fi
 BUILD="$(git -C "$PROJECT_ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
 
@@ -44,6 +47,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>Clipy</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
     <key>CFBundleIdentifier</key><string>com.clipy.app</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Clipy</string>
@@ -73,12 +77,20 @@ PKG
 
 cp "$BIN" "$APP/Contents/MacOS/Clipy"
 
-if [ -f "$PROJECT_ROOT/Resources/AppIcon.icns" ]; then
-    cp "$PROJECT_ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+for resource in AppIcon.icns Assets.car LogoLight.png LogoDark.png; do
+    cp "$PROJECT_ROOT/Resources/$resource" "$APP/Contents/Resources/$resource"
+done
+
+IDENTITY="${CLIPY_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+    | awk '/Developer ID Application/ {print $2; exit}')}"
+IDENTITY="${IDENTITY:--}"
+if [ "$IDENTITY" = "-" ]; then
+    echo "==> Ad-hoc code signing"
+    codesign --force --sign - "$APP" 2>/dev/null || echo "(codesign unavailable — app will still run locally)"
+    echo "note: ad-hoc signing invalidates prior Accessibility grants — remove and re-add Clipy in System Settings → Accessibility."
+else
+    echo "==> Signing with certificate"
+    codesign --force --timestamp=none --sign "$IDENTITY" "$APP"
 fi
 
-echo "==> Ad-hoc code signing"
-codesign --force --sign - "$APP" 2>/dev/null || echo "(codesign unavailable — app will still run locally)"
-
 echo "==> Done: $APP"
-echo "note: ad-hoc re-signing invalidates prior Accessibility grants — re-tick Clipy in System Settings → Accessibility after rebuilding."

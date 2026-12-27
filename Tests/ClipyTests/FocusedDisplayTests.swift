@@ -107,6 +107,40 @@ final class FocusedDisplayTests: XCTestCase {
         XCTAssertNotNil(frame, "degenerate helper windows fall through to fallbacks")
     }
 
+    // MARK: Pointer vs keyboard
+
+    /// Stacked displays: MacBook above the main one.
+    func testPointerDisplayWinsWhenPointerWasUsedLast() {
+        let main = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        let macbook = CGRect(x: 85, y: 1440, width: 1440, height: 900)
+        func pick(_ mouse: CGPoint, _ pointerUsedLast: Bool) -> CGRect? {
+            FocusedDisplayResolver.displayFrame(
+                windowsFrontToBack: [.init(ownerPID: 7, bounds: CGRect(x: 300, y: 300, width: 900, height: 600))],
+                frontmostPID: 7, screens: [main, macbook], primaryHeight: 1440,
+                mouseLocation: mouse, pointerUsedLast: pointerUsedLast)
+        }
+        XCTAssertEqual(pick(CGPoint(x: 800, y: 1900), true), macbook)
+        XCTAssertEqual(pick(CGPoint(x: 800, y: 1900), false), main, "typing in a window on the main display")
+        XCTAssertEqual(pick(CGPoint(x: 800, y: 1440), true), main, "top row of the main display")
+        XCTAssertEqual(pick(CGPoint(x: 800, y: 1441), true), macbook, "bottom row of the display above")
+        XCTAssertEqual(FocusedDisplayResolver.screencaptureRegion(forNSFrame: macbook, primaryHeight: 1440),
+                       CGRect(x: 85, y: -900, width: 1440, height: 900))
+    }
+
+    func testPointerActivity() {
+        var activity = PointerActivity()
+        let start = Date()
+        let home = CGPoint(x: 100, y: 100)
+        XCTAssertTrue(activity.pointerUsedLast(pointer: home, sinceClickOrScroll: 99, now: start), "nothing typed yet")
+        activity.keyPressed(pointer: home, now: start)
+        let later = start.addingTimeInterval(5)
+        XCTAssertFalse(activity.pointerUsedLast(pointer: home, sinceClickOrScroll: 99, now: later))
+        XCTAssertFalse(activity.pointerUsedLast(pointer: CGPoint(x: 110, y: 100), sinceClickOrScroll: 99, now: later), "a nudge")
+        XCTAssertTrue(activity.pointerUsedLast(pointer: CGPoint(x: 100, y: -300), sinceClickOrScroll: 99, now: later), "moved")
+        XCTAssertTrue(activity.pointerUsedLast(pointer: home, sinceClickOrScroll: 2, now: later), "clicked without moving")
+        XCTAssertFalse(activity.pointerUsedLast(pointer: home, sinceClickOrScroll: 9, now: later), "clicked, then typed")
+    }
+
     // MARK: Fallbacks
 
     func testFallbackUsesMouseLocationWhenNoFocusedWindow() {
@@ -157,31 +191,34 @@ final class FocusedDisplayTests: XCTestCase {
         XCTAssertEqual(region.height, 1440)
     }
 
-    // MARK: Capture naming
+    // MARK: ⌘⇧3 with the native preview
 
-    func testCaptureTimestampFormat() {
-        var comps = DateComponents()
-        comps.year = 2026; comps.month = 8; comps.day = 26
-        comps.hour = 14; comps.minute = 32; comps.second = 11
-        let date = Calendar(identifier: .gregorian).date(from: comps)!
-        let stamp = CaptureService.captureTimestamp(
-            date: date,
-            calendar: Calendar(identifier: .gregorian))
-        XCTAssertEqual(stamp, "2026-08-26 at 14.32.11")
+    func testCaptureAsksForNativePreviewOfOneDisplay() {
+        let args = CaptureService.screencaptureArguments(region: CGRect(x: -1920, y: 25, width: 1920, height: 1080))
+        XCTAssertEqual(args.first, "-u", "-u is what shows the floating preview")
+        XCTAssertTrue(args.contains("-R-1920,25,1920,1080"))
+        XCTAssertEqual(args.count, 3, "screencapture refuses to run without an output path")
+    }
+
+    func testNativeShortcutIsReplacedOnlyWhenItHelps() {
+        let f = CaptureService.shouldTakeOverFullScreenShortcut
+        XCTAssertTrue(f(2, true))
+        XCTAssertFalse(f(1, true), "one display: native ⌘⇧3 already does the right thing")
+        XCTAssertFalse(f(2, false), "without permission the keystroke must reach macOS")
+        XCTAssertFalse(f(1, false))
     }
 
     // MARK: Settings navigation — direct icon buttons
 
-    func testSettingsCategoriesAreExactlyTheFiveExpected() {
+    func testSettingsCategoriesAreExactlyTheSixExpected() {
         let titles = SettingsCategory.allCases.map(\.title)
-        XCTAssertEqual(titles, ["General", "Appearance", "Privacy", "Permissions", "Maintenance"])
-        XCTAssertEqual(SettingsCategory.allCases.count, 5)
+        XCTAssertEqual(titles, ["General", "Appearance", "Cat", "Privacy", "Permissions", "Maintenance"])
+        XCTAssertEqual(SettingsCategory.allCases.count, 6)
     }
 
     func testSettingsCategoriesHaveDistinctIcons() {
-        let symbols = SettingsCategory.allCases.map(\.symbolName)
-        XCTAssertEqual(Set(symbols).count, 5, "every category has its own icon")
-        XCTAssertFalse(symbols.contains(""), "no empty icons")
+        let art = SettingsCategory.allCases.map { String(describing: $0.art) }
+        XCTAssertEqual(Set(art).count, 6, "every category has its own icon")
     }
 
     func testNoNavigationTabBarLayerRemains() {
@@ -204,13 +241,16 @@ final class FocusedDisplayTests: XCTestCase {
         ("testExternalBelowMacBook", { t.testExternalBelowMacBook() }),
         ("testFrontmostWindowOfFrontmostAppWinsOverOtherWindows", { t.testFrontmostWindowOfFrontmostAppWinsOverOtherWindows() }),
         ("testTinyHelperWindowsAreIgnored", { t.testTinyHelperWindowsAreIgnored() }),
+        ("testPointerDisplayWinsWhenPointerWasUsedLast", { t.testPointerDisplayWinsWhenPointerWasUsedLast() }),
+        ("testPointerActivity", { t.testPointerActivity() }),
         ("testFallbackUsesMouseLocationWhenNoFocusedWindow", { t.testFallbackUsesMouseLocationWhenNoFocusedWindow() }),
         ("testLastResortIsPrimaryScreen", { t.testLastResortIsPrimaryScreen() }),
         ("testNoScreensYieldsNil", { t.testNoScreensYieldsNil() }),
         ("testRegionConversionPrimaryDisplay", { t.testRegionConversionPrimaryDisplay() }),
         ("testRegionConversionExternalLeftAndAbove", { t.testRegionConversionExternalLeftAndAbove() }),
-        ("testCaptureTimestampFormat", { t.testCaptureTimestampFormat() }),
-        ("testSettingsCategoriesAreExactlyTheFiveExpected", { t.testSettingsCategoriesAreExactlyTheFiveExpected() }),
+        ("testCaptureAsksForNativePreviewOfOneDisplay", { t.testCaptureAsksForNativePreviewOfOneDisplay() }),
+        ("testNativeShortcutIsReplacedOnlyWhenItHelps", { t.testNativeShortcutIsReplacedOnlyWhenItHelps() }),
+        ("testSettingsCategoriesAreExactlyTheSixExpected", { t.testSettingsCategoriesAreExactlyTheSixExpected() }),
         ("testSettingsCategoriesHaveDistinctIcons", { t.testSettingsCategoriesHaveDistinctIcons() }),
         ("testNoNavigationTabBarLayerRemains", { t.testNoNavigationTabBarLayerRemains() })
         ]

@@ -13,10 +13,6 @@ import CoreGraphics
 final class PasteService {
 
     struct Configuration {
-        /// Send synthetic ⌘V to the target app (requires Accessibility).
-        var pasteAfterSelection = true
-        /// Put the original clipboard back after the paste completes.
-        var restoreClipboardAfterPaste = true
         /// Time allowed for the target app to consume the pasteboard before restore.
         var restoreDelay: TimeInterval = 0.35
         /// Settle time between writing the pasteboard and sending ⌘V.
@@ -119,9 +115,7 @@ final class PasteService {
         AppLogger.paste.info("Paste stage=itemWritten expectedChangeCount=\(expectedChangeCount, privacy: .public) itemType=\(item.type.rawValue, privacy: .public) capturedFileCount=\(item.fileCount, privacy: .public) fileUrlsOnBoard=\(fileUrlsOnBoard, privacy: .public)")
 
         let axTrusted = PermissionManager.status()
-        let shouldSendKeystroke = configuration.pasteAfterSelection && axTrusted
-
-        if shouldSendKeystroke {
+        if axTrusted {
             guard let target else {
                 AppLogger.paste.warning("Paste stage=noTarget itemLeftOnClipboard")
                 return
@@ -136,8 +130,6 @@ final class PasteService {
             let frontmostNow = NSWorkspace.shared.frontmostApplication
             AppLogger.paste.info("Paste stage=axCheck axTrusted=true sendingToPID=\(target.pid, privacy: .public) frontmostAtSendPID=\(frontmostNow?.processIdentifier ?? -1, privacy: .public)")
             Self.sendPasteKeystroke(to: target.pid)
-        } else if !configuration.pasteAfterSelection {
-            AppLogger.paste.info("Paste stage=copyOnlyMode")
         } else {
             // Accessibility missing: refuse to pretend. Surface the permission
             // UI immediately (the system dialog is allowed here because this
@@ -145,10 +137,11 @@ final class PasteService {
             AppLogger.paste.notice("Paste stage=fallbackCopyOnly reason=axNotTrusted axTrusted=false")
             PermissionManager.promptForAccessibility()
             onFallbackCopy?("Copied to clipboard. Grant Accessibility access to paste automatically.")
+            return // the clip has to stay on the clipboard to be pasted by hand
         }
 
         // 4. Restore the user's original clipboard.
-        if configuration.restoreClipboardAfterPaste, let snapshot {
+        if let snapshot {
             try? await Task.sleep(nanoseconds: UInt64(configuration.restoreDelay * 1_000_000_000))
             await restoreSnapshotIfUnchanged(snapshot, expectedChangeCount: expectedChangeCount)
         }

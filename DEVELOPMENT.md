@@ -193,3 +193,102 @@ Apple's XCTest is not shipped with Command Line Tools, so `Sources/XCTestShim` i
 - Logs: `log stream --info --debug --predicate 'subsystem == "com.clipy.app"'` (categories: clipboard, store, paste, hotkey, ui). Content is never logged.
 - `clipy://toggle` / `clipy://settings` / `clipy://guide` URL schemes (handy for scripting and UI verification).
 - `scripts/make-icons.sh` regenerates the light/dark icon from `Resources/Logo/` (needs Xcode; the results are committed).
+
+## Storage
+
+All data stays on this Mac under:
+
+```
+~/Library/Application Support/Clipy/
+```
+
+| Path | What’s inside |
+|---|---|
+| `index.json` | Small metadata index `{version, savedAt, items[]}` — written atomically (tmp → `rename(2)`), debounced 400 ms, flushed on quit. |
+| `items/<uuid>/payload.json` | Per-item representations (text, RTF/HTML, URL, image data, file paths, generic entries). Blobs >64 KB go to `blob-N.bin` so JSON stays small. |
+| `thumbs/<uuid>.png` | Image thumbnails; file previews are `thumbs/<uuid>-<mtime>.png` (keyed by item + source-file modification time, generated lazily via Quick Look off-main). |
+| `~/Pictures/Clipy/Screenshots/` | Managed screenshots/recordings adopted from the system save location (collision-free Finder-style “ 2”, “ 3” suffixes). |
+
+On load: malformed `index.json` is preserved and history starts empty (never destroys user data); entries with missing payloads are dropped; orphaned files are cleaned. Legacy bare-array indexes are migrated to v1 format.
+
+To reset: Settings → Maintenance → Clear, or quit Clipy and delete `~/Library/Application Support/Clipy/`.
+
+## Building the DMG
+
+Run the tests with `swift run ClipyTests`, or `swift run ClipyTests --filter=search` for a subset. `./scripts/build-app.sh release 2.1.0` builds `build/Clipy.app` with an explicit version.
+
+> **Note for rebuilds:** `build-app.sh` signs with this Mac's Developer ID certificate if there is one, so permissions survive rebuilds. Without one it signs ad-hoc, and you must remove and re-add Clipy in System Settings → Accessibility after each rebuild.
+
+For maintainers — produce a distributable disk image:
+
+```bash
+./scripts/release.sh          # → build/Clipy.dmg (version 2.1.0, build = git rev count)
+./scripts/release.sh 1.2.0    # → build/Clipy.dmg with CFBundleShortVersionString=1.2.0
+./scripts/build-dmg.sh        # alias for release.sh
+```
+
+What it does:
+
+1. Resolves the repository root robustly.
+
+2. Builds Clipy in release mode (`swift build -c release --product Clipy`).
+
+3. Assembles `build/Clipy.app` (writes `Info.plist`, `PkgInfo`, copies binary & `AppIcon.icns`, `codesign`).
+
+4. Validates the bundle (`codesign --verify`, `spctl` informational).
+
+5. Stages `Clipy.app`, the `Applications → /Applications` symlink and the window picture in a temp directory.
+
+6. Creates a writable disk image, has Finder arrange its window (`scripts/arrange-installer.applescript`; your terminal needs permission to control Finder), then compresses it to `build/Clipy.dmg`.
+
+7. Verifies the DMG (`hdiutil imageinfo`, mount + check contents, `readlink`).
+
+8. Keeps a persistent staging copy at `build/dmg/` for inspection.
+
+Output is always `build/Clipy.dmg`. The script uses only macOS built-ins (`swift`, `hdiutil`, `ditto`, `codesign`, `spctl`, `ln`, `cp`, `mktemp`) and fails cleanly on error (`set -euo pipefail`).
+
+The window picture comes from `Resources/Installer/background.html`; after changing it, run `./scripts/make-installer-background.sh`.
+
+## README images
+
+`docs/images/` holds the pictures in the README. They show the real app with sample clips, placed on artwork; the installer and the two-display picture are drawn. Never use a real history for these.
+
+## Website
+
+`website/` is the Clipy site: plain HTML, CSS and JavaScript with no build step. Open `website/index.html` to preview it, or upload the folder to any static host.
+
+## Known Limitations
+
+- **Not notarized** — macOS stops the first launch; use System Settings → Privacy & Security → Open Anyway. Accessibility grants don’t survive ad-hoc rebuilds.
+
+- **Accessibility required** for automatic `⌘V` paste; without it Clipy falls back to copy-only with a toast.
+
+- **Paste into password-secured fields** (e.g. terminals with “secure keyboard entry”) is blocked by macOS by design.
+
+- **Very large items** (>20 MB payload / >5 MB text) are skipped rather than stored.
+
+- **URL titles** are not fetched from the network (offline-first); cards show domain/path.
+
+- **Multi-display** positioning follows the mouse cursor; verified on single display and by code review for multi-display geometry.
+
+- **Promised pasteboard data** (lazy drag promises) is not captured — only realized content.
+
+## Manual Verification
+
+Automated tests cover the core; these need a human:
+
+1. Launch `build/Clipy.app` → menu bar icon appears.
+
+2. Copy text → `⌘⇧V` → panel near cursor.
+
+3. Arrows + Enter → text pastes; clipboard afterwards holds what was there before.
+
+4. Copy image → `⌘⇧V` → thumbnail → Enter → image pastes.
+
+5. Copy file in Finder → `⌘⇧V` → file card → Enter → Finder duplicates the file.
+
+6. Quit & relaunch → history intact.
+
+7. Settings → change shortcut → works; revert.
+
+8. Remove Accessibility → select item → toast explains fallback; re-grant → paste works.

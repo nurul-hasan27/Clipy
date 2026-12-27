@@ -16,8 +16,8 @@ Sources/
     UI/                        ClipboardPanelController (NSPanel), SwiftUI views (history, cards, settings, onboarding)
   Clipy/                       Executable shell (main only)
   XCTestShim/                  Minimal XCTest-compatible harness for CLT-only environments
-Tests/ClipyTests/              Test suites (145 tests) + shared fixtures
-scripts/                       build-app.sh, run.sh, icongen.swift
+Tests/ClipyTests/              Test suites (171 tests) + shared fixtures
+scripts/                       build-app.sh, run.sh, make-icons.sh, icongen.swift
 Resources/AppIcon.icns         Generated app icon
 ```
 
@@ -101,21 +101,31 @@ Clipy integrates with the **native** macOS capture flow — Apple's UI untouched
 shortcut without consuming it on current macOS, so an active **CGEventTap**
 (`.cgSessionEventTap`, `.headInsertEventTap`, `.defaultTap`) intercepts keyDown(3)+⌘⇧ and returns nil,
 fully suppressing Apple's capture-every-display flow (requires Accessibility — retried automatically
-when trust changes). `FocusedDisplayResolver` picks the ENTIRE display containing the frontmost window
-of the frontmost app (CGWindowList layer-0 bounds → containing NSScreen; fallbacks: mouse cursor →
-primary), and `/usr/sbin/screencapture -x -R l,t,w,h` writes that display into the managed folder with
-a native-style name before the standard adoption pipeline runs. Screen Recording TCC is preflighted
-(`CGPreflightScreenCaptureAccess`) with a toast + system prompt when missing.
+when trust changes). `FocusedDisplayResolver` picks the ENTIRE display last worked on: the one
+under the pointer if the mouse was moved, clicked or scrolled since the last key press (`PointerActivity`),
+otherwise the one holding the frontmost app's frontmost window (CGWindowList layer-0 bounds → NSScreen),
+and `/usr/sbin/screencapture -u -R x,y,w,h <unused path>` captures it into macOS's own floating
+preview. Left alone, macOS saves the file to its normal location and the adoption pipeline above picks it up.
+The takeover happens only with several displays *and* Screen Recording access
+(`CaptureService.shouldTakeOverFullScreenShortcut`); otherwise the keystroke reaches macOS untouched.
+Clipy asks for that access at launch, and a short-lived copy of itself (`--screen-recording-status`) re-checks it,
+because macOS caches the answer per process.
 
-The `.screenshot` content type has a dedicated teal accent color, its own filter chip, and reuses the
-existing single-file Quick Look preview pipeline (poster frame for `.mov` with a ▶ badge).
+The `.screenshot` content type is listed under Images and reuses the existing single-file Quick Look preview
+pipeline (poster frame for `.mov` with a ▶ badge).
 
 ### 6. Settings navigation
 
 The settings window uses direct icon-button navigation (`SettingsCategory`: General / Appearance /
-Privacy / Permissions / Maintenance). Deliberately NOT a SwiftUI `TabView` — on macOS that renders as
-an NSToolbar whose five labeled items overflow into a ">>" overflow menu ("Navigation Tab Bar").
-Buttons switch pages directly inside a fixed 500×420 window; grouped forms scroll internally.
+Cat / Privacy / Permissions / Maintenance). Deliberately NOT a SwiftUI `TabView` — on macOS that renders as
+an NSToolbar whose labeled items overflow into a ">>" overflow menu ("Navigation Tab Bar").
+Buttons switch pages directly; the glass window resizes per page (`SettingsCategory.height`).
+
+`CatMode` decides the cat's pose: `CatMoods` (weighted draw on every panel open, the default), `CatClock` or a fixed one, all pure and tested; `CatRenderer` animates it in a click-through child window.
+
+### 6b. Setup guide (`SetupGuide`)
+
+`SetupGuide` holds the first-launch logic (page order, permission, trying the shortcut) and is unit-tested; `SetupGuideController` owns the window and the cat. While the guide shows, it checks Accessibility every 0.5 s and moves on by itself once granted. On the shortcut page the guide answers the global shortcut instead of the panel. Closed early, it returns at the next launch.
 
 ### 7. Paste flow (`PasteService`)
 
@@ -139,6 +149,11 @@ wait 350 ms → if changeCount still == recorded: suppress + write snapshot back
 ### 8b. File previews (`ThumbnailService`)
 
 File clipboard items stay file items (never re-typed as images); their cards show a native Quick Look thumbnail of the first existing referenced file — poster frame for video, first page for PDFs/documents, downsampled bitmap for images/HEIC — generated asynchronously by `QLThumbnailGenerator` inside the actor, never on main. Fallback chain: Quick Look → ImageIO downsample (images) → CGPDF render (PDFs) → nil, which makes the card fall back to its per-file icon list (also used when files are missing). Memory cache (NSCache) plus disk cache keyed `item-uuid + mtime`. Thumbnails load concurrently per panel show via a task group.
+
+### 8c. Clip kinds (`ClipKind`)
+`ClipboardContentType` is what the pasteboard held; `ClipKind` is what the tile shows. It is derived at display
+time and never stored, so the rules can change without migrating history. Text is tested in order: `ClipColor`,
+`RichText.isCode` / `CodeDetector`, `RichText.isFormatted`, plain text. Rules and limits are covered by `ClipKindTests`.
 
 ### 9. Concurrency model
 
@@ -176,5 +191,5 @@ Apple's XCTest is not shipped with Command Line Tools, so `Sources/XCTestShim` i
 ## Debugging
 
 - Logs: `log stream --info --debug --predicate 'subsystem == "com.clipy.app"'` (categories: clipboard, store, paste, hotkey, ui). Content is never logged.
-- `clipy://toggle` / `clipy://settings` URL schemes (handy for scripting and UI verification).
-- `scripts/icongen.swift` regenerates the icon: `swiftc -parse-as-library -o /tmp/icongen scripts/icongen.swift -framework AppKit && /tmp/icongen`.
+- `clipy://toggle` / `clipy://settings` / `clipy://guide` URL schemes (handy for scripting and UI verification).
+- `scripts/make-icons.sh` regenerates the light/dark icon from `Resources/Logo/` (needs Xcode; the results are committed).

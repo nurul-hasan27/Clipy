@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Installer window background</title>
+<!-- 740 x 484 pt. Finder draws the title bar, both icons and their names.
+     After a change, run scripts/make-installer-background.sh. -->
+<style>body{margin:0}</style>
+</head>
+<body>
+<div style="position: relative; width: 740px; height: 484px; overflow: hidden; background: linear-gradient(#FFFFFF, #F3F6FC); color: #1D1D1F; font-family: -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+<h1 style="position: absolute; inset: 16px 0 auto; margin: 0; text-align: center; font-size: 27px; line-height: 1.2; font-weight: 600; letter-spacing: -.5px">Drag Clipy into Applications</h1>
+<div style="position: absolute; left: 275px; top: 100px"><svg width="190" height="60" viewBox="0 0 190 60" fill="none" aria-hidden="true"><defs><linearGradient id="wi" x2="1"><stop offset="0" stop-color="#FFC22E"></stop><stop offset="1" stop-color="#F26A0C"></stop></linearGradient></defs><path d="M8 34 C40 34 52 34 70 34 C98 34 104 8 84 8 C64 8 66 34 100 34 H176 M160 18 L178 34 L160 50" stroke="url(#wi)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"></path></svg></div>
+<div style="position: absolute; left: 36px; top: 239px; width: 668px; box-sizing: border-box; padding: 18px 22px 20px; border-radius: 16px; background: #fff; box-shadow: 0 0 0 .5px rgba(20,34,74,.1), 0 4px 14px -4px rgba(20,34,74,.12)">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">If macOS stops Clipy</h2>
+<p style="margin: 3px 0 14px; font-size: 13px; line-height: 1.5; color: #4A4B52">This build isn’t notarised yet, so Apple hasn’t checked it. Only open it if it came from the Clipy website or GitHub.</p>
+<ol style="margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; font-size: 13px; line-height: 1.45"><li style="display: flex; gap: 11px"><span style="flex: none; width: 22px; height: 22px; border-radius: 11px; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: #FFE3B8; color: #7A3C00">1</span><span>Open Clipy once, then close the warning.</span></li><li style="display: flex; gap: 11px"><span style="flex: none; width: 22px; height: 22px; border-radius: 11px; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: #FFE3B8; color: #7A3C00">2</span><span>Open <b style="font-weight: 600">System Settings</b>, then <b style="font-weight: 600">Privacy &amp; Security</b>.</span></li><li style="display: flex; gap: 11px"><span style="flex: none; width: 22px; height: 22px; border-radius: 11px; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: #FFE3B8; color: #7A3C00">3</span><span>Scroll down and choose <b style="font-weight: 600">Open Anyway</b> for Clipy.</span></li></ol>
+<p style="margin: 14px 0 0; padding-top: 12px; box-shadow: inset 0 1px 0 rgba(20,34,74,.1); font-size: 13px; line-height: 1.5; color: #4A4B52"><b style="font-weight: 600; color: #1D1D1F">No Open Anyway button?</b> Open Clipy again first. The button goes away after about an hour.</p></div>
+</div>
+</body>
+</html>

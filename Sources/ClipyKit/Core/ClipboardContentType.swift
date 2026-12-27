@@ -36,6 +36,15 @@ enum ClipboardContentType: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// Whether a tab for this type lists items of `other`.
+    func includes(_ other: ClipboardContentType) -> Bool {
+        switch self {
+        case .text: return other == .text || other == .richText
+        case .image: return other == .image || other == .screenshot
+        default: return other == self
+        }
+    }
+
     static func isImageName(_ name: String) -> Bool {
         ["png", "jpg", "jpeg", "tiff", "tif", "heic", "gif", "bmp"]
             .contains((name as NSString).pathExtension.lowercased())

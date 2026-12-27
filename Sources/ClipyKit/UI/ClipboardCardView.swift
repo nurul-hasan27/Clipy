@@ -1,176 +1,365 @@
 import SwiftUI
 
-/// A single clipboard history card.
+/// What a tile shows beyond the item's own metadata, loaded as it's needed.
+struct ClipLook {
+    var kind: ClipKind
+    var rich: RichText?
+    var picture: ClipPicture?
+}
+
+/// A thumbnail, and whether its top and bottom are bright enough for dark lettering.
+struct ClipPicture {
+    let image: NSImage
+    let isLight: Bool
+    let isBaseLight: Bool
+
+    init(_ image: NSImage) {
+        self.image = image
+        isLight = Self.isLight(image, rows: 0..<4)
+        isBaseLight = Self.isLight(image, rows: 13..<16)
+    }
+
+    /// Samples a strip behind lettering (rows of 16, from the top), cropped the
+    /// way the tile crops.
+    private static func isLight(_ image: NSImage, rows: Range<Int>) -> Bool {
+        let side = 16
+        guard image.size.width > 0, image.size.height > 0,
+              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: rep) else { return true }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        let target = CGFloat(side)
+        let scale = max(target / image.size.width, target / image.size.height)
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        image.draw(in: CGRect(x: (target - size.width) / 2, y: (target - size.height) / 2, width: size.width, height: size.height))
+        context.flushGraphics()
+        var levels: [Double] = []
+        for y in rows {
+            for x in 0..<side {
+                guard let c = rep.colorAt(x: x, y: y) else { continue }
+                let level = 0.299 * c.redComponent + 0.587 * c.greenComponent + 0.114 * c.blueComponent
+                levels.append(level * c.alphaComponent + (1 - c.alphaComponent))
+            }
+        }
+        guard !levels.isEmpty else { return true }
+        levels.sort()
+        return levels.reduce(0, +) / Double(levels.count) > 0.6 && levels[levels.count / 6] > 0.42
+    }
+}
+
+/// One clip on a glass tile. Clicking it pastes; the selected or hovered tile
+/// swaps its caption for Paste, Pin and Delete.
 struct ClipboardCardView: View {
     let item: ClipboardItem
     let isSelected: Bool
-    let thumbnail: NSImage?
+    let isHovered: Bool
+    /// The pointer is on a different tile, which then has the buttons.
+    let isAnotherHovered: Bool
+    let look: ClipLook
     let onClick: () -> Void
     let onCopyAgain: () -> Void
     let onPin: () -> Void
     let onDelete: () -> Void
+    let onHover: (Bool) -> Void
 
-    @State private var hovered = false
+    static let height: CGFloat = 164
+    private static let corner: CGFloat = 18
+
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var palette: Palette { colorScheme.palette }
+
+    /// Pictures and colours fill the whole tile; everything else sits on it.
+    private var picture: ClipPicture? {
+        item.type == .image || item.type == .screenshot ? (item.filesMissing ? nil : look.picture) : nil
+    }
+    private var color: ClipColor? { look.kind == .color ? ClipColor(item.textPreview) : nil }
+
+    /// Lettering that reads on whatever fills the tile.
+    private var ink: Color {
+        guard let isLight = picture?.isLight ?? color?.isLight else { return palette.ink }
+        return isLight ? .hex(0x1D1D1F) : .white
+    }
+    /// The same, for the row along the bottom.
+    private var baseInk: Color {
+        guard let isLight = picture?.isBaseLight ?? color?.isLight else { return palette.ink }
+        return isLight ? .hex(0x1D1D1F) : .white
+    }
+    private var faint: Color { picture == nil && color == nil ? palette.secondary : ink }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            previewArea
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            footer
+        VStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 9) {
+                header
+                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+            bottomRow.frame(height: 26)
         }
-        .frame(maxWidth: .infinity)
-        .background(cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: ClipyTheme.cardCorner, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: ClipyTheme.cardCorner, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: isSelected ? 2 : 1)
-        )
-        .scaleEffect(isSelected ? 1.02 : 1.0)
-        .shadow(color: .black.opacity(isSelected ? 0.18 : 0.06), radius: isSelected ? 8 : 3, y: 2)
-        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: isSelected)
+        .padding(EdgeInsets(top: 9, leading: 11, bottom: 10, trailing: 11))
+        .frame(height: Self.height)
+        .foregroundStyle(ink)
+        .background { fill }
+        .background(ClipTileBackground(radius: Self.corner, tint: look.kind.tint, isSelected: isSelected, ring: .gold))
+        .offset(y: isHovered && !reduceMotion ? -2 : 0)
+        .animation(.spring(response: 0.3, dampingFraction: 0.6), value: isHovered)
         // Hover is purely visual — it must never drive selection or scrolling.
-        .onHover { hovering in
-            hovered = hovering
-        }
-        .contentShape(RoundedRectangle(cornerRadius: ClipyTheme.cardCorner, style: .continuous))
+        .onHover(perform: onHover)
+        .contentShape(RoundedRectangle(cornerRadius: Self.corner, style: .circular))
         .onTapGesture(perform: onClick)
-        .contextMenu { contextMenu }
+        .contextMenu {
+            Button("Copy Again", action: onCopyAgain)
+            Button(item.isPinned ? "Unpin" : "Pin", action: onPin)
+            Divider()
+            Button("Delete", role: .destructive, action: onDelete)
+        }
+        .help(details)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityHint("Pastes into the active application")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default, onClick)
         .accessibilityAction(named: "Copy again", onCopyAgain)
         .accessibilityAction(named: item.isPinned ? "Unpin" : "Pin", onPin)
         .accessibilityAction(named: "Delete", onDelete)
     }
 
-    // MARK: Sections
+    // MARK: Header, footer & actions
 
     private var header: some View {
-        HStack(alignment: .top, spacing: 6) {
-            HStack(spacing: 5) {
-                Image(systemName: item.type.symbolName)
-                    .font(.system(size: 8, weight: .bold))
-                Text(item.type.label)
-                    .font(.system(size: 10, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(ClipyTheme.accent(for: item.type)))
-
-            Text(Formatters.timeAgo(from: item.capturedAt))
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            if item.isPinned {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(ClipyTheme.accent(for: item.type))
-                    .accessibilityLabel("Pinned")
-            }
+        HStack(spacing: 7) {
+            KindBadge(kind: look.kind)
+            Text(isRecording ? "Recording" : look.kind.title)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(Formatters.shortAge(from: item.capturedAt))
+                .font(.system(size: 12))
+                .foregroundStyle(faint)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 11)
+        .lineLimit(1)
+        .frame(height: 20)
+    }
+
+    /// At rest: where the clip came from, and a filled pin if it's pinned.
+    /// Selected or hovered: Paste, Pin and Delete; the selected one also names
+    /// its key. Everything keeps its place, so nothing shifts between states.
+    private var bottomRow: some View {
+        let isActive = isHovered || (isSelected && !isAnotherHovered)
+        return ZStack(alignment: .bottomLeading) {
+            Text(picture == nil ? item.sourceAppName ?? "" : "")
+                .font(.system(size: 12))
+                .foregroundStyle(faint)
+                .lineLimit(1)
+                .frame(maxWidth: 108, alignment: .leading)
+                .padding(.leading, 1)
+                .opacity(isHovered || isSelected ? 0 : 1)
+            HStack(spacing: 0) {
+                Button("Paste", action: onClick)
+                    .buttonStyle(PasteButtonStyle(onPicture: picture != nil || color != nil))
+                    .shown(isActive)
+                    .padding(.trailing, 7)
+                HStack(spacing: 4) {
+                    Text("press").font(.system(size: 11)).fixedSize()
+                    Glyph(art: .returnKey, size: 9)
+                }
+                .opacity(isSelected ? 0.82 : 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: onPin) { Glyph(art: item.isPinned ? .pinned : .pin, size: 13) }
+                    .buttonStyle(MiniButtonStyle(isLit: item.isPinned))
+                    .shown(isActive || item.isPinned)
+                    .help(item.isPinned ? "Pinned. Click to unpin" : "Pin to keep this clip at the top")
+                Button(action: onDelete) { Glyph(art: .trash, size: 13) }
+                    .buttonStyle(MiniButtonStyle())
+                    .shown(isActive)
+                    .help("Delete")
+            }
+            .frame(height: 22)
+        }
+        .foregroundStyle(baseInk)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        .animation(.easeOut(duration: 0.16), value: isActive)
+    }
+
+    // MARK: Content
+
+    @ViewBuilder
+    private var fill: some View {
+        if let picture {
+            Color.clear
+                .overlay(Image(nsImage: picture.image).resizable().scaledToFill())
+                .overlay(alignment: .top) {
+                    if !picture.isLight { // shade behind the header
+                        LinearGradient(stops: [
+                            .init(color: .hex(0x0E1222, 0.62), location: 0), .init(color: .hex(0x0E1222, 0.5), location: 0.26),
+                            .init(color: .hex(0x0E1222, 0.2), location: 0.62), .init(color: .clear, location: 1)
+                        ], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.height * 0.62)
+                    }
+                }
+                .overlay {
+                    if isRecording {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.45), radius: 3)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .circular))
+        } else if let color {
+            RoundedRectangle(cornerRadius: Self.corner, style: .circular)
+                .fill(Color(.sRGB, red: color.red, green: color.green, blue: color.blue))
+        }
     }
 
     @ViewBuilder
-    private var previewArea: some View {
-        switch item.type {
-        case .image:
-            ImagePreview(item: item, thumbnail: thumbnail)
-        case .url:
-            URLPreview(item: item)
-        case .files:
-            FilesPreview(item: item, thumbnail: thumbnail)
-        case .screenshot:
-            ScreenshotPreview(item: item, thumbnail: thumbnail)
-        default:
-            TextPreview(item: item)
+    private var content: some View {
+        switch look.kind {
+        case .image, .screenshot:
+            if picture == nil { missingPicture }
+        case .link:
+            link
+        case .file:
+            file
+        case .color:
+            Text(preview).font(.system(size: 17, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.6)
+                .padding(.horizontal, 1)
+                .padding(.top, 5)
+        case .code:
+            Text(preview).font(.system(size: 13, design: .monospaced)).lineSpacing(3).lineLimit(4)
+                .padding(.horizontal, 1)
+        case .rich:
+            Text(formatted).lineSpacing(3).lineLimit(4)
+                .padding(.horizontal, 1)
+        case .text:
+            Text(preview).font(.system(size: 14)).lineSpacing(3).lineLimit(4)
+                .padding(.horizontal, 1)
         }
     }
 
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(item.displayTitle)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Text(subtitle)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 11)
-        .padding(.top, 6)
+    private var preview: String {
+        item.textPreview?.trimmingCharacters(in: .whitespacesAndNewlines) ?? item.type.label
     }
 
-    private var subtitle: String {
-        switch item.type {
-        case .text, .richText:
-            if let c = item.characterCount { return Formatters.characterString(c) }
-            return item.type.label
-        case .url:
-            return item.urlAbsoluteString ?? ""
-        case .image:
-            var parts: [String] = []
-            if let w = item.imagePixelWidth, let h = item.imagePixelHeight { parts.append("\(w)×\(h)") }
-            if let b = item.imageByteSize { parts.append(Formatters.byteString(b)) }
-            return parts.joined(separator: " · ")
-        case .files:
-            return item.filesMissing ? "File missing" : (item.fileCount == 1 ? "1 file" : "\(item.fileCount) files")
-        case .screenshot:
-            if item.filesMissing { return "Capture missing" }
-            if isRecording {
-                var parts = ["Screen Recording"]
-                if let b = item.imageByteSize { parts.append(Formatters.byteString(b)) }
-                return parts.joined(separator: " · ")
+    private var formatted: AttributedString {
+        var result = AttributedString()
+        for run in look.rich?.runs ?? [] {
+            var text = AttributedString(run.text)
+            var font = Font.system(size: run.style.contains(.heading) ? 15 : 14,
+                                   weight: run.style.isDisjoint(with: [.heading, .bold]) ? .regular : .semibold)
+            if run.style.contains(.code) { font = font.monospaced() }
+            if run.style.contains(.italic) { font = font.italic() }
+            text.font = font
+            if run.style.contains(.underline) { text.underlineStyle = .single }
+            if run.style.contains(.link) { text.foregroundColor = colorScheme == .dark ? .hex(0x6CB2FF) : palette.accent }
+            if run.style.contains(.highlight) { text.backgroundColor = .hex(0xFF9628, 0.42) }
+            result += text
+        }
+        return result
+    }
+
+    private var link: some View {
+        let url = item.urlAbsoluteString.flatMap { URLComponents(string: $0) }
+        var path = url?.path ?? ""
+        if let query = url?.query, !query.isEmpty { path += "?\(query)" }
+        return VStack(alignment: .leading, spacing: 1) {
+            Text(url?.host ?? item.displayTitle)
+                .font(.system(size: 14, weight: .semibold))
+            Text(path.isEmpty ? "/" : path)
+                .font(.system(size: 13))
+                .foregroundStyle(palette.secondary)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 1)
+    }
+
+    private var file: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .bottom, spacing: 8) {
+                if let image = look.picture?.image, !item.filesMissing {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 96, maxHeight: 48, alignment: .leading)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .circular))
+                        .shadow(color: .hex(0x141E3C, 0.16), radius: 3, y: 2)
+                } else {
+                    sheet
+                }
+                if item.fileCount > 1 {
+                    Text("\(item.fileCount) files")
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(Capsule().fill(palette.button))
+                }
+                if item.filesMissing {
+                    Text("Missing").font(.system(size: 12)).foregroundStyle(palette.secondary)
+                }
             }
-            var parts: [String] = []
-            if let w = item.imagePixelWidth, let h = item.imagePixelHeight { parts.append("\(w)×\(h)") }
-            if let b = item.imageByteSize { parts.append(Formatters.byteString(b)) }
-            return parts.isEmpty ? "Screenshot" : parts.joined(separator: " · ")
-        case .other:
-            return "\(item.pasteboardTypeCount) representations"
+            Spacer(minLength: 2)
+            Text(item.fileCount > 1 ? item.fileNames.joined(separator: ", ") : item.displayTitle)
+                .font(.system(size: 14, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
+        .padding(.horizontal, 1)
+    }
+
+    /// A paper sheet with the file's extension.
+    private var sheet: some View {
+        let ext = ((item.fileNames.first ?? "") as NSString).pathExtension.uppercased()
+        return Text(ext.isEmpty ? "FILE" : String(ext.prefix(4)))
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Color.hex(0x1D1D1F))
+            .padding(.bottom, 6)
+            .frame(width: 38, height: 48, alignment: .bottom)
+            .background(SheetShape()
+                .fill(LinearGradient(colors: [.white, .hex(0xEDF1F7)], startPoint: .top, endPoint: .bottom))
+                .shadow(color: .hex(0x141E3C, 0.16), radius: 3, y: 2))
+    }
+
+    /// The capture was moved or deleted, or its thumbnail is not ready yet.
+    private var missingPicture: some View {
+        VStack(spacing: 6) {
+            Image(systemName: isRecording ? "film" : "photo").font(.system(size: 24))
+            if item.filesMissing { Text("Capture missing").font(.system(size: 13)) }
+        }
+        .foregroundStyle(palette.secondary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var isRecording: Bool {
-        item.fileNames.first.map { ClipboardContentType.isMovieName($0) } ?? false
+        item.type == .screenshot && (item.fileNames.first.map { ClipboardContentType.isMovieName($0) } ?? false)
     }
 
-    // MARK: Styling
+    // MARK: Descriptions
 
-    private var cardBackground: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: ClipyTheme.cardCorner, style: .continuous)
-                .fill(ClipyTheme.cardBackground(colorScheme: colorScheme, isSelected: isSelected, isHovered: hovered))
-            RoundedRectangle(cornerRadius: ClipyTheme.cardCorner, style: .continuous)
-                .fill(ClipyTheme.tintedBackground(for: item.type, colorScheme: colorScheme))
+    /// Tooltip: what the clip is, and its size.
+    private var details: String {
+        var parts = [isRecording ? "Screen Recording" : look.kind.title]
+        switch item.type {
+        case .text, .richText:
+            if let count = item.characterCount { parts.append(Formatters.characterString(count)) }
+        case .url:
+            parts = [item.urlAbsoluteString ?? item.type.label]
+        case .image, .screenshot:
+            if item.type == .screenshot { parts.append(item.displayTitle) }
+            if let w = item.imagePixelWidth, let h = item.imagePixelHeight { parts.append("\(w) × \(h)") }
+            if let bytes = item.imageByteSize { parts.append(Formatters.byteString(bytes)) }
+        case .files:
+            parts = [item.fileNames.joined(separator: "\n")]
+        case .other:
+            parts.append("\(item.pasteboardTypeCount) representations")
         }
+        return parts.joined(separator: " · ")
     }
 
-    private var borderColor: Color {
-        isSelected ? ClipyTheme.accent(for: item.type) : Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08)
-    }
+    private var accessibilityLabel: String { (item.isPinned ? "Pinned. " : "") + description }
 
-    // MARK: Context menu & accessibility
-
-    @ViewBuilder
-    private var contextMenu: some View {
-        Button("Copy Again") { onCopyAgain() }
-        Button(item.isPinned ? "Unpin" : "Pin") { onPin() }
-        Divider()
-        Button("Delete", role: .destructive) { onDelete() }
-    }
-
-    private var accessibilityLabel: String {
+    private var description: String {
         let time = Formatters.timeAgo(from: item.capturedAt)
         switch item.type {
         case .image:
@@ -180,263 +369,68 @@ struct ClipboardCardView: View {
         case .files:
             return "\(item.fileCount == 1 ? "File" : "\(item.fileCount) files"): \(item.fileNames.joined(separator: ", ")), copied \(time)"
         case .screenshot:
-            return isRecording
-                ? "Screen recording \(item.displayTitle), captured \(time)"
-                : "Screenshot \(item.displayTitle), captured \(time)"
+            return "\(isRecording ? "Screen recording" : "Screenshot") \(item.displayTitle), captured \(time)"
         case .text, .richText:
-            let chars = item.characterCount.map { ", \($0) characters" } ?? ""
-            return "Text copied \(time)\(chars)"
+            return "\(look.kind.title): \(item.textPreview?.prefix(120) ?? ""), copied \(time)"
         case .other:
             return "Clipboard item copied \(time)"
         }
     }
 }
 
-// MARK: - Type-specific previews
+private extension View {
+    /// Fades in place, and can't be clicked while hidden.
+    func shown(_ isShown: Bool) -> some View { opacity(isShown ? 1 : 0).allowsHitTesting(isShown) }
+}
 
-private struct TextPreview: View {
-    let item: ClipboardItem
+/// The quiet Paste pill.
+private struct PasteButtonStyle: ButtonStyle {
+    let onPicture: Bool
+    @State private var hovered = false
+    @Environment(\.colorScheme) private var colorScheme
 
-    var body: some View {
-        Group {
-            if let preview = item.textPreview {
-                Text(preview)
-            } else {
-                Image(systemName: "doc.richtext")
-                    .font(.system(size: 26))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .font(.system(size: 11.5, design: .rounded))
-        .foregroundStyle(item.textPreview == nil ? .tertiary : .secondary)
-        .lineLimit(6)
-        .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
+    func makeBody(configuration: Configuration) -> some View {
+        let palette = colorScheme.palette
+        configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(onPicture ? .hex(0x1D1D1F) : palette.ink)
+            .fixedSize()
+            .padding(.horizontal, 9)
+            .frame(height: 22)
+            .background(Capsule().fill(onPicture ? .white.opacity(0.82) : hovered ? palette.pillHover : palette.pill))
+            .overlay { if !onPicture { Capsule().strokeBorder(palette.pillLine, lineWidth: 0.5).padding(-0.5) } }
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .onHover { hovered = $0 }
     }
 }
 
-private struct ImagePreview: View {
-    let item: ClipboardItem
-    let thumbnail: NSImage?
+/// A bare icon that lights up under the pointer.
+private struct MiniButtonStyle: ButtonStyle {
+    var isLit = false
+    @State private var hovered = false
 
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-            if let thumbnail {
-                GeometryReader { geo in
-                    Image(nsImage: thumbnail)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            } else {
-                Image(systemName: "photo")
-                    .font(.system(size: 26))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(isLit || hovered ? 1 : 0.72)
+            .frame(width: 22, height: 22)
+            .background(Circle().fill(Color.hex(0x8088A0, hovered ? 0.22 : 0)))
+            .contentShape(Circle())
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .onHover { hovered = $0 }
     }
 }
 
-private struct URLPreview: View {
-    let item: ClipboardItem
-
-    private var host: String {
-        guard let s = item.urlAbsoluteString, let u = URL(string: s) else { return "" }
-        return u.host ?? s
-    }
-
-    private var path: String {
-        guard let s = item.urlAbsoluteString, let u = URL(string: s) else { return "" }
-        var p = u.path.isEmpty ? "/" : u.path
-        if let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.query, !q.isEmpty {
-            p += "?\(q)"
-        }
+/// Page outline with one large rounded corner.
+private struct SheetShape: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.midY))
+        p.addArc(tangent1End: CGPoint(x: r.minX, y: r.minY), tangent2End: CGPoint(x: r.maxX, y: r.minY), radius: 5)
+        p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.minY), tangent2End: CGPoint(x: r.maxX, y: r.maxY), radius: 14)
+        p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.maxY), tangent2End: CGPoint(x: r.minX, y: r.maxY), radius: 5)
+        p.addArc(tangent1End: CGPoint(x: r.minX, y: r.maxY), tangent2End: CGPoint(x: r.minX, y: r.minY), radius: 5)
+        p.closeSubpath()
         return p
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Image(systemName: "globe")
-                .font(.system(size: 22, weight: .medium))
-                .foregroundStyle(ClipyTheme.accent(for: .url).opacity(0.85))
-                .padding(8)
-                .background(
-                    Circle().fill(ClipyTheme.accent(for: .url).opacity(0.14))
-                )
-            Text(host)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Text(path)
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .truncationMode(.middle)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-    }
-}
-
-/// Preview for Clipy-managed captures: Quick Look thumbnail of the single
-/// referenced file; recordings get an explicit ▶ badge. No file-count badge
-/// is shown — a capture always references exactly one file.
-private struct ScreenshotPreview: View {
-    let item: ClipboardItem
-    let thumbnail: NSImage?
-
-    private var isRecording: Bool {
-        item.fileNames.first.map { ClipboardContentType.isMovieName($0) } ?? false
-    }
-
-    var body: some View {
-        if let thumbnail, !item.filesMissing {
-            thumbnailPreview
-        } else {
-            fallback
-        }
-    }
-
-    private var thumbnailPreview: some View {
-        ZStack(alignment: .center) {
-            GeometryReader { geo in
-                Image(nsImage: thumbnail!)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-            }
-            if isRecording {
-                playBadge
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-    }
-
-    private var playBadge: some View {
-        Image(systemName: "play.circle.fill")
-            .font(.system(size: 26))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.45), radius: 3)
-            .accessibilityLabel("Screen recording")
-    }
-
-    /// Missing capture (deleted/renamed in Finder) — graceful, no crash.
-    private var fallback: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: isRecording ? "film" : "camera.viewfinder")
-                    .font(.system(size: 12))
-                    .foregroundStyle(ClipyTheme.accent(for: .screenshot))
-                    .frame(width: 16)
-                Text(item.displayTitle)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 0)
-            }
-            Text("Capture missing")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-    }
-}
-
-private struct FilesPreview: View {
-    let item: ClipboardItem
-    let thumbnail: NSImage?
-
-    var body: some View {
-        if let thumbnail, !item.filesMissing {
-            thumbnailPreview
-        } else {
-            nameList
-        }
-    }
-
-    /// Quick Look–style preview of the first file; a badge keeps the
-    /// multi-file nature visible.
-    private var thumbnailPreview: some View {
-        ZStack(alignment: .bottomTrailing) {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-            GeometryReader { geo in
-                Image(nsImage: thumbnail!)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .padding(6)
-            }
-            if item.fileCount > 1 {
-                Text("\(item.fileCount) files")
-                    .font(.system(size: 9, weight: .semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(.regularMaterial))
-                    .foregroundStyle(.secondary)
-                    .padding(6)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-    }
-
-    private var nameList: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(displayedFiles, id: \.self) { name in
-                HStack(spacing: 6) {
-                    Image(systemName: icon(for: name))
-                        .font(.system(size: 11))
-                        .foregroundStyle(ClipyTheme.accent(for: .files))
-                        .frame(width: 16)
-                    Text(name)
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 0)
-                }
-            }
-            if item.fileCount > 3 {
-                Text("+\(item.fileCount - 3) more")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-    }
-
-    private var displayedFiles: [String] {
-        Array(item.fileNames.prefix(3))
-    }
-
-    private func icon(for name: String) -> String {
-        let ext = (name as NSString).pathExtension.lowercased()
-        switch ext {
-        case "pdf": return "doc.richtext"
-        case "jpg", "jpeg", "png", "gif", "heic", "tiff": return "photo"
-        case "mov", "mp4": return "film"
-        case "mp3", "wav", "aac": return "music.note"
-        case "zip", "tar", "gz": return "doc.zipper"
-        case "swift", "py", "js", "ts", "c", "h", "cpp", "rb", "go": return "chevron.left.forwardslash.chevron.right"
-        case "app": return "app"
-        default: return "doc"
-        }
     }
 }

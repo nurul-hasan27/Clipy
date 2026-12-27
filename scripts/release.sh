@@ -1,7 +1,7 @@
 #!/bin/bash
 # Creates a distributable Clipy.dmg (drag Clipy.app → Applications).
 # Usage: ./scripts/release.sh [version]
-#   version optionally overrides CFBundleShortVersionString (e.g. 1.0.0)
+#   version optionally overrides CFBundleShortVersionString (e.g. 2.0.0)
 # Output: build/Clipy.dmg (and build/Clipy.app)
 set -euo pipefail
 
@@ -13,7 +13,7 @@ VERSION_ARG="${1:-}"
 if [ -n "$VERSION_ARG" ]; then
     # Validate version looks like X.Y or X.Y.Z (allow pre-release suffix)
     if ! [[ "$VERSION_ARG" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([-.+][0-9A-Za-z.-]+)?$ ]]; then
-        echo "error: version argument '$VERSION_ARG' does not look like a version (expected e.g. 1.0.0)" >&2
+        echo "error: version argument '$VERSION_ARG' does not look like a version (expected e.g. 2.0.0)" >&2
         exit 1
     fi
     export CLIPY_VERSION="$VERSION_ARG"
@@ -23,14 +23,14 @@ fi
 APP="$PROJECT_ROOT/build/Clipy.app"
 DMG="$PROJECT_ROOT/build/Clipy.dmg"
 STAGING_DIR=""
+MOUNTED_BY_US=""
 
 cleanup() {
     if [ -n "${STAGING_DIR:-}" ] && [ -d "$STAGING_DIR" ]; then
         rm -rf "$STAGING_DIR"
     fi
-    # Detach any mounted Clipy volume that we mounted for verification
-    # (don't fail if not mounted)
-    hdiutil detach "/Volumes/Clipy" 2>/dev/null || true
+    # Eject the Clipy disk only if this script opened it.
+    if [ -n "${MOUNTED_BY_US:-}" ]; then hdiutil detach "/Volumes/Clipy" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
 
@@ -45,7 +45,7 @@ for cmd in swift hdiutil codesign; do
     fi
 done
 
-# --- Step 1-4: Build Clipy.app via existing logic (includes ad-hoc signing) ---
+# --- Step 1-4: Build Clipy.app via existing logic (includes signing) ---
 echo "==> Building Clipy.app (release)"
 if [ -n "${CLIPY_VERSION:-}" ]; then
     "$PROJECT_ROOT/scripts/build-app.sh" release "$CLIPY_VERSION"
@@ -80,12 +80,12 @@ echo "    Found executable: $EXECUTABLE"
 echo "    Bundle identifier: $(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null || echo 'unknown')"
 echo "    Version: $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null || echo 'unknown') ($(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Contents/Info.plist" 2>/dev/null || echo 'unknown'))"
 
-echo "==> Verifying code signature (ad-hoc)"
+echo "==> Verifying code signature"
 if codesign --verify --verbose=2 "$APP" 2>&1; then
-    echo "    codesign --verify: OK (ad-hoc signature valid on disk)"
+    echo "    codesign --verify: OK"
 else
     echo "    codesign --verify: FAILED" >&2
-    # Ad-hoc signature should verify; treat as error
+    # The signature should verify; treat as error
     exit 1
 fi
 
@@ -108,6 +108,10 @@ ditto "$APP" "$STAGING_DIR/Clipy.app"
 # Create Applications symlink (must point to /Applications, not a copy)
 echo "    Creating Applications symlink"
 ln -s /Applications "$STAGING_DIR/Applications"
+
+# The picture behind the icons
+mkdir "$STAGING_DIR/.background"
+cp "$PROJECT_ROOT/Resources/Installer/background.tiff" "$STAGING_DIR/.background/"
 
 # Verify staging contents before creating DMG
 echo "==> Verifying staging contents"
@@ -133,11 +137,37 @@ mkdir -p "$(dirname "$DMG")"
 # Remove old DMG first so hdiutil -ov is clean and we can detect failure
 rm -f "$DMG"
 
-# hdiutil create -volname Clipy -srcfolder staging -ov -format UDZO
-if ! hdiutil create -volname "Clipy" -srcfolder "$STAGING_DIR" -ov -format UDZO "$DMG" 2>&1; then
+# Built writable first, so Finder can store how the window looks.
+if [ -d /Volumes/Clipy ]; then
+    echo "error: a Clipy disk is already open; eject it in Finder and run this again" >&2
+    exit 1
+fi
+DRAFT="$PROJECT_ROOT/build/Clipy-draft.dmg"
+rm -f "$DRAFT"
+if ! hdiutil create -volname "Clipy" -srcfolder "$STAGING_DIR" -ov -fs HFS+ -format UDRW -size 60m "$DRAFT" 2>&1; then
     echo "error: hdiutil create failed" >&2
     exit 1
 fi
+
+echo "==> Arranging the installer window"
+hdiutil attach -readwrite -noautoopen "$DRAFT" >/dev/null
+MOUNTED_BY_US=1
+if ! osascript "$PROJECT_ROOT/scripts/arrange-installer.applescript"; then
+    echo "warning: Finder could not arrange the window (allow this terminal to control Finder); the DMG still works" >&2
+fi
+sync
+for _ in 1 2 3 4 5 6; do hdiutil detach /Volumes/Clipy >/dev/null 2>&1 && break; sleep 1; done
+if [ -d /Volumes/Clipy ]; then
+    echo "error: could not eject the draft disk" >&2
+    exit 1
+fi
+MOUNTED_BY_US=""
+
+if ! hdiutil convert "$DRAFT" -format UDZO -imagekey zlib-level=9 -o "$DMG" 2>&1; then
+    echo "error: hdiutil convert failed" >&2
+    exit 1
+fi
+rm -f "$DRAFT"
 
 # --- Step: Validate DMG ---
 echo "==> Validating DMG"
@@ -159,17 +189,10 @@ echo "    hdiutil imageinfo: OK"
 # Mount and verify contents
 echo "    Mounting DMG for verification"
 ATTACH_OUTPUT="$(hdiutil attach -readonly -nobrowse "$DMG" 2>&1)"
+MOUNTED_BY_US=1
 echo "$ATTACH_OUTPUT"
-# Extract mount point: last column of the Apple_APFS line
-MOUNT_POINT="$(echo "$ATTACH_OUTPUT" | grep "Apple_APFS" | tail -1 | awk '{print $3}')"
-# Fallback: try to find /Volumes/Clipy*
-if [ -z "$MOUNT_POINT" ] || [ ! -d "$MOUNT_POINT" ]; then
-    # hdiutil on some macOS versions tabs separate fields
-    MOUNT_POINT="$(echo "$ATTACH_OUTPUT" | grep "/Volumes/" | awk '{for(i=1;i<=NF;i++) if($i ~ /^\/Volumes\//) print $i}' | tail -1)"
-fi
-if [ -z "$MOUNT_POINT" ]; then
-    MOUNT_POINT="/Volumes/Clipy"
-fi
+# No other Clipy disk was open, so this is always its place.
+MOUNT_POINT="/Volumes/Clipy"
 if [ ! -d "$MOUNT_POINT" ]; then
     echo "error: could not determine mount point after attach (tried $MOUNT_POINT)" >&2
     echo "$ATTACH_OUTPUT" >&2
@@ -185,6 +208,11 @@ if [ ! -d "$MOUNT_POINT/Clipy.app" ]; then
     VERIFY_FAILED=1
 else
     echo "    ✓ Clipy.app present in DMG"
+fi
+if [ -f "$MOUNT_POINT/.DS_Store" ] && [ -f "$MOUNT_POINT/.background/background.tiff" ]; then
+    echo "    ✓ Installer window arranged"
+else
+    echo "warning: the installer window has no saved layout" >&2
 fi
 if [ ! -L "$MOUNT_POINT/Applications" ]; then
     echo "error: Applications symlink not found inside mounted DMG" >&2
@@ -215,6 +243,8 @@ if ! hdiutil detach "$MOUNT_POINT" 2>&1; then
     hdiutil detach "$MOUNT_POINT" -force 2>&1 || echo "warning: hdiutil detach failed, continuing" >&2
 fi
 
+MOUNTED_BY_US=""
+
 if [ "$VERIFY_FAILED" -ne 0 ]; then
     echo "error: DMG verification failed" >&2
     exit 1
@@ -243,7 +273,7 @@ echo "     1) Open $DMG"
 echo "     2) Drag Clipy.app → Applications"
 echo "     3) Launch Clipy from Applications (or Spotlight)"
 echo ""
-echo "   Note: This build is ad-hoc signed (no Apple Developer account)."
+echo "   Note: This build is not notarized."
 echo "   On first launch macOS may show an unidentified developer warning."
 echo "   Right-click Clipy.app → Open → Open, or System Settings → Privacy & Security → Open Anyway."
 echo ""

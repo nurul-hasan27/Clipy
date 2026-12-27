@@ -306,21 +306,7 @@ final class ScreenshotCaptureTests: XCTestCase {
         XCTAssertNil(thumb, "renamed source yields no preview but must not crash")
     }
 
-    // MARK: Screenshot tag styling
-
-    func testScreenshotTagColorIsDistinctFromAllOtherTags() {
-        let accents = ClipboardContentType.allCases.map { ClipyTheme.accent(for: $0) }
-        XCTAssertEqual(Set(accents).count, ClipboardContentType.allCases.count,
-                       "every content type must have its own accent color")
-
-        let shot = ClipyTheme.accent(for: .screenshot)
-        XCTAssertNotEqual(shot, ClipyTheme.accent(for: .image), "must not reuse the Image color")
-        XCTAssertNotEqual(shot, ClipyTheme.accent(for: .files), "must not reuse the Files color")
-        XCTAssertNotEqual(shot, ClipyTheme.accent(for: .text))
-        XCTAssertNotEqual(shot, ClipyTheme.accent(for: .url))
-        XCTAssertNotEqual(shot, ClipyTheme.accent(for: .richText))
-        XCTAssertNotEqual(shot, ClipyTheme.accent(for: .other))
-    }
+    // MARK: Screenshot type
 
     func testScreenshotTypeMetadata() {
         XCTAssertEqual(ClipboardContentType.screenshot.label, "Screenshot")
@@ -372,7 +358,6 @@ final class ScreenshotCaptureTests: XCTestCase {
         ("testScreenshotCategoryFiltering", { await t.testScreenshotCategoryFiltering() }),
         ("testMissingManagedCaptureDoesNotCrash", { await t.testMissingManagedCaptureDoesNotCrash() }),
         ("testRenamedManagedCaptureFallsBackGracefully", { await t.testRenamedManagedCaptureFallsBackGracefully() }),
-        ("testScreenshotTagColorIsDistinctFromAllOtherTags", { t.testScreenshotTagColorIsDistinctFromAllOtherTags() }),
         ("testScreenshotTypeMetadata", { t.testScreenshotTypeMetadata() }),
         ("testMenuStructureIsExactlyScreenshotsOpenClipboardSettings", { t.testMenuStructureIsExactlyScreenshotsOpenClipboardSettings() }),
         ("testMenuDoesNotContainLegacyEntries", { t.testMenuDoesNotContainLegacyEntries() }),

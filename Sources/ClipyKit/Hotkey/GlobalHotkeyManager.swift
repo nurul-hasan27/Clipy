@@ -23,7 +23,12 @@ final class GlobalHotkeyManager {
     /// Called on the main thread when the hotkey fires.
     var onKeyDown: (() -> Void)?
     /// Called on the main thread when the fixed screenshot shortcut (⌘⇧3) fires.
-    var onScreenshotKeyDown: (() -> Void)?
+    /// Passes whether the pointer was used more recently than the keyboard.
+    var onScreenshotKeyDown: ((Bool) -> Void)?
+    /// Asked on every ⌘⇧3 whether Clipy handles it; false leaves it to macOS.
+    var shouldInterceptScreenshot: () -> Bool = { true }
+
+    private var pointerActivity = PointerActivity()
 
     private var hotKeyRef: EventHotKeyRef?
     private var registeredKey: (keyCode: UInt32, modifiers: UInt32)?
@@ -91,9 +96,15 @@ final class GlobalHotkeyManager {
                 let isCmdShift3 = UInt32(keyCode) == GlobalHotkeyManager.screenshotCapture.keyCode
                     && flags.contains(.maskCommand) && flags.contains(.maskShift)
                     && !flags.contains(.maskControl) && !flags.contains(.maskAlternate)
-                if isCmdShift3 {
-                    DispatchQueue.main.async { manager.onScreenshotKeyDown?() }
+                if isCmdShift3 && manager.shouldInterceptScreenshot() {
+                    let pointerUsedLast = manager.pointerActivity.pointerUsedLast(
+                        pointer: event.location,
+                        sinceClickOrScroll: PointerActivity.secondsSinceClickOrScroll())
+                    DispatchQueue.main.async { manager.onScreenshotKeyDown?(pointerUsedLast) }
                     return nil // consume — native capture-every-display never runs
+                }
+                if manager.countsAsTyping(keyCode: UInt32(keyCode), flags: flags) {
+                    manager.pointerActivity.keyPressed(pointer: event.location)
                 }
                 return Unmanaged.passUnretained(event)
             },
@@ -110,6 +121,23 @@ final class GlobalHotkeyManager {
         screenshotTapInstalled = true
         AppLogger.hotkey.info("Screenshot interception enabled (⌘⇧3 → focused-display capture)")
         return true
+    }
+
+    /// Clipy's own shortcut, keys typed into Clipy and the screenshot shortcuts
+    /// say nothing about which display the user is working on.
+    private func countsAsTyping(keyCode: UInt32, flags: CGEventFlags) -> Bool {
+        if NSApp?.keyWindow != nil { return false }
+        let modifiers = Self.carbonModifiers(from: NSEvent.ModifierFlags(rawValue: UInt(flags.rawValue)))
+        if let registeredKey, registeredKey == (keyCode, modifiers) { return false }
+        let screenshotKeys = [kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6].map(UInt32.init)
+        return !(screenshotKeys.contains(keyCode) && flags.contains(.maskCommand) && flags.contains(.maskShift))
+    }
+
+    /// Switching apps from the keyboard (⌘⇥, Spotlight) counts as typing even
+    /// when the tap never saw the keys; clicking a window or the desktop doesn't.
+    func appActivated() {
+        guard PointerActivity.secondsSinceClickOrScroll() > 1, let pointer = CGEvent(source: nil)?.location else { return }
+        pointerActivity.keyPressed(pointer: pointer)
     }
 
     func disableScreenshotInterception() {
@@ -213,6 +241,12 @@ final class GlobalHotkeyManager {
         if shortcut.modifiers & UInt32(cmdKey) != 0 { parts.append("⌘") }
         parts.append(Self.keyName(keyCode: shortcut.keyCode))
         return parts.joined()
+    }
+
+    /// The keys to press, one label each, in the order people say them.
+    static func keycaps(for shortcut: Shortcut) -> [String] {
+        let modifiers = [(cmdKey, "⌘"), (controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧")]
+        return modifiers.filter { shortcut.modifiers & UInt32($0.0) != 0 }.map(\.1) + [keyName(keyCode: shortcut.keyCode)]
     }
 
     static func keyName(keyCode: UInt32) -> String {

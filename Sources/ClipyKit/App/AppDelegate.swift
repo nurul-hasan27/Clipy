@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Composition root: wires store, monitor, hotkey, paste service, panel,
@@ -19,8 +20,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var toast: ToastController!
 
     // Windows
-    private var settingsWindow: NSWindow?
-    private var welcomeWindow: NSWindow?
+    private var settingsWindow: SettingsWindowController?
+    private var setupGuide: SetupGuideController?
+    private var cancellables = Set<AnyCancellable>()
+    private var screenRecordingWait: Task<Void, Never>?
+    private var settingsLeftObserver: NSObjectProtocol?
 
     private var retentionTimer: Timer?
 
@@ -42,14 +46,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         monitor = ClipboardMonitor()
         pasteService = PasteService(store: store, monitor: monitor, appTracker: appTracker)
         captureService = CaptureService(store: store, monitor: monitor)
-        captureService.onScreenRecordingPermissionNeeded = { [weak self] in
-            self?.toast.show(message: "Clipy needs Screen Recording access for ⌘⇧3 focused-display captures. Enable it in System Settings.")
-        }
         hotkeyManager = GlobalHotkeyManager()
         toast = ToastController()
 
         let viewModel = ClipboardPanelViewModel(store: store, pasteService: pasteService)
-        panelController = ClipboardPanelController(viewModel: viewModel, store: store)
+        panelController = ClipboardPanelController(viewModel: viewModel, store: store, settings: settings)
+
+        viewModel.onOpenSettings = { [weak self] in
+            self?.panelController.hide()
+            self?.showSettings()
+        }
 
         menuBar = MenuBarController(settings: settings)
         menuBar.onTogglePanel = { [weak self] in self?.panelController.toggle() }
@@ -60,6 +66,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         wireMonitor()
         wirePasteFallback()
         registerHotkey(settings.hotkey)
+        installScreenshotShortcut()
+        prepareFocusedCapture()
+        wireSettings()
         installEditMenu()
 
         settings.applyAppearance()
@@ -70,25 +79,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             await store.load()
             // Capture whatever is already on the clipboard at launch.
-            monitor.checkPasteboard(force: true)
+            if settings.monitoringEnabled { monitor.checkPasteboard(force: true) }
             // Start watching native screenshot / screen-recording locations.
             captureService.start()
         }
 
-        monitor.start()
-        applyMonitoringSetting()
+        applyMonitoring(settings.monitoringEnabled)
 
-        NotificationCenter.default.addObserver(self, selector: #selector(hotkeySettingChanged),
-                                               name: .clipyHotkeyChanged, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(clearHistoryRequested),
-                                               name: .clipyClearHistory, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(monitoringSettingChanged),
-                                               name: .clipyMonitoringChanged, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(wokeUp),
                                                           name: NSWorkspace.didWakeNotification, object: nil)
 
         URLSchemeHandler.install(toggle: { [weak self] in self?.panelController.toggle() },
                                  settings: { [weak self] in self?.showSettings() },
+                                 guide: { [weak self] in self?.showSetupGuide() },
                                  diagnosticPaste: { [weak self] in self?.runDiagnosticPaste() },
                                  diagnosticKeyV: { [weak self] in
                                      self?.panelController.routeDiagnosticSearchPaste()
@@ -97,7 +100,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         scheduleRetentionCheck()
 
         if !settings.hasCompletedWelcome {
-            showWelcome()
+            showSetupGuide()
         }
 
         AppLogger.ui.info("Clipy finished launching")
@@ -155,7 +158,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 _ = await self.store.record(capture, sourceApp: sourceApp)
             }
         }
-        monitor.excludedBundleIDs = Set(settings.excludedApps)
+    }
+
+    /// Applies every setting now and whenever it changes. (`@Published` fires
+    /// before the property is set, so the delivered value is used throughout.)
+    private func wireSettings() {
+        settings.$excludedApps
+            .sink { [weak self] in self?.monitor.excludedBundleIDs = Set($0) }
+            .store(in: &cancellables)
+        // The store was created with the current limits; only follow changes.
+        settings.$historyLimit.dropFirst().removeDuplicates()
+            .sink { [weak self] in self?.store.setLimit($0 == 0 ? nil : $0) }
+            .store(in: &cancellables)
+        settings.$retentionDays.dropFirst().removeDuplicates()
+            .sink { [weak self] in self?.store.setRetention(days: $0) }
+            .store(in: &cancellables)
+        settings.$hotkey.dropFirst().removeDuplicates()
+            .sink { [weak self] in self?.registerHotkey($0) }
+            .store(in: &cancellables)
+        settings.$monitoringEnabled.dropFirst().removeDuplicates()
+            .receive(on: DispatchQueue.main) // the menu bar icon reads the setting itself
+            .sink { [weak self] in self?.applyMonitoring($0) }
+            .store(in: &cancellables)
     }
 
     private func wirePasteFallback() {
@@ -164,8 +188,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func applyMonitoringSetting() {
-        if settings.monitoringEnabled {
+    private func applyMonitoring(_ enabled: Bool) {
+        if enabled {
             monitor.start()
         } else {
             monitor.stop()
@@ -183,21 +207,37 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         hotkeyManager.onKeyDown = { [weak self] in
+            // The guide asks people to try the shortcut and answers it itself.
+            if self?.setupGuide?.shortcutPressed() == true { return }
             self?.panelController.toggle()
         }
-        // ⌘⇧3 takeover: capture only the focused display (⌘⇧4 / ⌘⇧5 stay
-        // fully native). Requires Accessibility for the consuming event tap;
-        // retried automatically once the user grants it (below).
-        if hotkeyManager.registerScreenshotShortcut() != nil {
-            AppLogger.hotkey.warning("Screenshot hotkey not taken over")
-            DispatchQueue.main.async {
-                self.toast.show(message: "⌘⇧3 focused-display capture needs Accessibility — re-enable Clipy in System Settings.")
+    }
+
+    /// ⌘⇧3 with several displays captures only the one in use, then shows the
+    /// native preview; otherwise macOS handles it (⌘⇧4 / ⌘⇧5 are always
+    /// native). The event tap needs Accessibility, so it is retried as soon as
+    /// that is granted.
+    private func installScreenshotShortcut() {
+        hotkeyManager.shouldInterceptScreenshot = { [weak self] in
+            let displays = NSScreen.screens.count
+            let intercept = CaptureService.shouldTakeOverFullScreenShortcut(
+                displayCount: displays, canRecordScreen: PermissionManager.canRecordScreen)
+            if !intercept && displays > 1 {
+                DispatchQueue.main.async { self?.suggestScreenRecording() }
             }
+            AppLogger.capture.info("⌘⇧3 displays=\(displays, privacy: .public) oneDisplayOnly=\(intercept, privacy: .public)")
+            return intercept
         }
-        hotkeyManager.onScreenshotKeyDown = { [weak self] in
+        hotkeyManager.onScreenshotKeyDown = { [weak self] pointerUsedLast in
             guard let self else { return }
-            Task { await self.captureService.captureFocusedScreen() }
+            Task { await self.captureService.captureFocusedScreen(pointerUsedLast: pointerUsedLast) }
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hotkeyManager.appActivated() }
+        }
+        hotkeyManager.registerScreenshotShortcut()
         DistributedNotificationCenter.default().addObserver(
             forName: AccessibilityMonitor.trustChangedNotification,
             object: nil, queue: .main
@@ -209,17 +249,57 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func hotkeySettingChanged() {
-        registerHotkey(settings.hotkey)
+    /// Native ⌘⇧3 captured every display. Says why, and asks again.
+    private func suggestScreenRecording() {
+        // Wait for the native capture, so neither message ends up in it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.toast.show(message: "macOS captured every display. Turn on Clipy under Screen Recording to capture only the one you're using.")
+            PermissionManager.requestScreenRecording()
+            self?.awaitScreenRecording()
+        }
     }
 
-    /// Pause/Resume toggled from Settings → Maintenance.
-    @objc private func monitoringSettingChanged() {
-        applyMonitoringSetting()
+    /// With several displays, asks for Screen Recording up front, not on the
+    /// first ⌘⇧3 that goes wrong.
+    private func prepareFocusedCapture() {
+        guard settings.hasCompletedWelcome, NSScreen.screens.count > 1, !PermissionManager.canRecordScreen else { return }
+        PermissionManager.promptForScreenRecording()
+        awaitScreenRecording()
+    }
+
+    /// Notices the permission as soon as it's granted; no restart needed.
+    /// Looks often at first, and later whenever System Settings is left.
+    private func awaitScreenRecording() {
+        if settingsLeftObserver == nil {
+            settingsLeftObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard app?.bundleIdentifier == "com.apple.systempreferences" else { return }
+                Task { @MainActor [weak self] in await self?.checkScreenRecording() }
+            }
+        }
+        guard screenRecordingWait == nil else { return }
+        screenRecordingWait = Task { [weak self] in
+            for _ in 0..<200 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self, await !self.checkScreenRecording() else { break }
+            }
+            self?.screenRecordingWait = nil
+        }
+    }
+
+    @discardableResult
+    private func checkScreenRecording() async -> Bool {
+        guard !PermissionManager.canRecordScreen else { return true }
+        guard await PermissionManager.refreshScreenRecording() else { return false }
+        AppLogger.capture.info("Screen Recording granted while running")
+        toast.show(message: "⌘⇧3 now captures only the display you're using.")
+        return true
     }
 
     @objc private func wokeUp() {
-        monitor.checkPasteboard()
+        if settings.monitoringEnabled { monitor.checkPasteboard() }
         // Directory vnodes can go stale across sleep; re-check capture
         // locations and any recordings that finished while asleep.
         captureService?.rescan()
@@ -236,57 +316,33 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         pasteService.paste(item: newest)
     }
 
-    @objc private func clearHistoryRequested() {
-        store.clearAll(keepingPinned: true)
-    }
+    // MARK: Settings & setup guide
 
-    // MARK: Settings & welcome windows
-
-    func showSettings(tab: Int = 0) {
+    func showSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 420),
-                                  styleMask: [.titled, .closable],
-                                  backing: .buffered, defer: false)
-            window.title = "Clipy Settings"
-            window.isReleasedWhenClosed = false
-            window.center()
-            let view = SettingsView(settings: settings)
-            window.contentView = NSHostingView(rootView: view)
-            settingsWindow = window
+            settingsWindow = SettingsWindowController(
+                settings: settings,
+                onClearHistory: { [weak self] in self?.store.clearAll(keepingPinned: true) },
+                onRecordingShortcut: { [weak self] recording in
+                    guard let self else { return }
+                    // Let the recorder see the current shortcut instead of firing it.
+                    if recording { self.hotkeyManager.unregister() } else { self.registerHotkey(self.settings.hotkey) }
+                })
         }
-        settingsWindow?.center()
-        NSApp.activate(ignoringOtherApps: true)
-        settingsWindow?.makeKeyAndOrderFront(nil)
+        settingsWindow?.show()
     }
 
-    private func showWelcome() {
-        if welcomeWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 400),
-                                  styleMask: [.titled, .closable, .fullSizeContentView],
-                                  backing: .buffered, defer: false)
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
-            window.isMovableByWindowBackground = true
-            window.isReleasedWhenClosed = false
-            window.center()
-
-            let view = WelcomeView(
-                onGetStarted: { [weak self] in
-                    self?.settings.hasCompletedWelcome = true
-                    self?.welcomeWindow?.orderOut(nil)
-                    if !PermissionManager.status() {
-                        PermissionManager.promptForAccessibility()
-                    }
-                },
-                onOpenAccessibility: {
-                    PermissionManager.openAccessibilitySettings()
-                }
-            )
-            window.contentView = NSHostingView(rootView: view)
-            welcomeWindow = window
+    private func showSetupGuide() {
+        if setupGuide == nil {
+            setupGuide = SetupGuideController(settings: settings, home: { [weak self] in self?.menuBar.iconFrame }, onClosed: { [weak self] in
+                guard let self else { return }
+                self.setupGuide = nil
+                guard self.settings.hasCompletedWelcome else { return }
+                let keys = GlobalHotkeyManager.keycaps(for: self.settings.hotkey).joined()
+                self.toast.show(title: "Clipy lives up here.", message: "Press \(keys) any time.", below: self.menuBar.iconFrame)
+            })
         }
-        NSApp.activate(ignoringOtherApps: true)
-        welcomeWindow?.makeKeyAndOrderFront(nil)
+        setupGuide?.show()
     }
 
     // MARK: Retention
@@ -301,24 +357,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-private struct SettingsTabKey: EnvironmentKey {
-    static let defaultValue = 0
-}
-
-extension EnvironmentValues {
-    var settingsTab: Int {
-        get { self[SettingsTabKey.self] }
-        set { self[SettingsTabKey.self] = newValue }
-    }
-}
-
 /// Small HUD toast for fallback messages (e.g. "copied, paste manually").
 @MainActor
 final class ToastController {
     private var panel: NSPanel?
+    private var shadow: SoftShadow?
     private var hideTask: Task<Void, Never>?
 
-    func show(message: String) {
+    /// Shows a message at the bottom of the screen, or just under `anchor`.
+    func show(title: String? = nil, message: String, below anchor: NSRect? = nil) {
         hideTask?.cancel()
 
         if panel == nil {
@@ -329,32 +376,41 @@ final class ToastController {
             p.backgroundColor = .clear
             p.level = .floating
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            p.hasShadow = true
             panel = p
+            shadow = SoftShadow(host: p, radius: 24)
         }
 
-        let content = ToastView(message: message)
+        let content = ToastView(title: title, message: message, hasLogo: anchor == nil)
         let hosting = NSHostingView(rootView: content)
+        let size = hosting.fittingSize
+        hosting.sizingOptions = [] // or it stretches the window to fit its narrowest wrapping
         panel?.contentView = hosting
-        panel?.setContentSize(NSSize(width: 360, height: 56))
+        panel?.setContentSize(size)
 
-        if let screen = NSScreen.main?.visibleFrame {
-            panel?.setFrameOrigin(NSPoint(x: screen.midX - 180, y: screen.minY + 60))
+        if let anchor, let screen = NSScreen.screens.first(where: { $0.frame.intersects(anchor) })?.visibleFrame {
+            panel?.setFrameOrigin(NSPoint(x: min(anchor.midX - size.width / 2, screen.maxX - size.width - 24),
+                                          y: screen.maxY - size.height - 12))
+        } else if let screen = NSScreen.main?.visibleFrame {
+            panel?.setFrameOrigin(NSPoint(x: screen.midX - size.width / 2, y: screen.minY + 60))
         }
         panel?.alphaValue = 0
         panel?.orderFrontRegardless()
+        shadow?.show()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.18
             panel?.animator().alphaValue = 1
+            shadow?.fade(to: 1)
         }
 
         hideTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.25
                 self?.panel?.animator().alphaValue = 0
+                self?.shadow?.fade(to: 0)
             }, completionHandler: {
+                self?.shadow?.hide()
                 self?.panel?.orderOut(nil)
             })
         }
@@ -362,29 +418,25 @@ final class ToastController {
 }
 
 private struct ToastView: View {
+    var title: String?
     let message: String
+    var hasLogo = true
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "doc.on.clipboard.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(Color.accentColor)
-            Text(message)
-                .font(.system(size: 12.5, weight: .medium))
-                .multilineTextAlignment(.leading)
+        HStack(spacing: 12) {
+            if hasLogo { LogoView(size: 34) }
+            (Text(title.map { $0 + " " } ?? "").fontWeight(.semibold) + Text(message))
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(colorScheme.palette.ink)
+                .frame(maxWidth: 340, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.regularMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08))
-        )
+        .padding(.leading, hasLogo ? 14 : 18)
+        .padding(.trailing, hasLogo ? 22 : 18)
+        .padding(.vertical, 12)
+        .background(GlassBackground(radius: 24))
         .accessibilityElement()
-        .accessibilityLabel(message)
+        .accessibilityLabel([title, message].compactMap { $0 }.joined(separator: " "))
     }
 }

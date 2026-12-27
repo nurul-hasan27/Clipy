@@ -10,8 +10,8 @@ import AppKit
 ///   ─────
 ///   Settings…
 ///
-/// About Clipy / Pause Monitoring / Clear History / Quit Clipy live in
-/// Settings → Maintenance instead.
+/// About Clipy / Clear History / Quit Clipy live in Settings → Maintenance,
+/// and pausing in Settings → Privacy, instead.
 struct MenuStructure {
     struct Item {
         var title: String
@@ -58,6 +58,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         rebuildMenu()
     }
 
+    /// Where the icon sits on screen, if it is showing.
+    var iconFrame: NSRect? { statusItem?.button?.window?.frame }
+
     func refresh() {
         if let button = statusItem?.button {
             button.image = Self.statusImage(paused: !settings.monitoringEnabled)
@@ -66,9 +69,23 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     private static func statusImage(paused: Bool) -> NSImage? {
-        let name = paused ? "pause.circle" : "list.clipboard"
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: "Clipy")
-        image?.isTemplate = true
+        if paused {
+            let image = NSImage(systemSymbolName: "pause.circle", accessibilityDescription: "Clipy, paused")
+            image?.isTemplate = true
+            return image
+        }
+        let art = Glyph.Art.clipboard
+        let image = NSImage(size: art.box, flipped: true) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.addPath(art.strokes.cgPath)
+            ctx.setLineWidth(art.lineWidth)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.strokePath()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Clipy"
         return image
     }
 

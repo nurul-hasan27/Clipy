@@ -53,6 +53,7 @@ final class ClipboardPanelViewModel: ObservableObject {
     let pasteService: PasteService
     var onPaste: (() -> Void)?
     var onDismiss: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -67,7 +68,9 @@ final class ClipboardPanelViewModel: ObservableObject {
     }
 
     func recompute() {
-        let filtered = store.searchItems(query: query, category: category)
+        let matches = store.searchItems(query: query, category: category)
+        // Pinned clips come first; both groups stay newest-first.
+        let filtered = matches.filter(\.isPinned) + matches.filter { !$0.isPinned }
         visibleItems = filtered
         if selectedIndex >= filtered.count {
             selectedIndex = max(filtered.count - 1, 0)
@@ -132,7 +135,11 @@ final class ClipboardPanelViewModel: ObservableObject {
     }
 
     func togglePin(item: ClipboardItem) {
+        let selected = selectedItem?.id
         store.togglePin(item.id)
+        recompute()
+        // The pinned clip jumps to the front; keep the same clip selected.
+        if let index = visibleItems.firstIndex(where: { $0.id == selected }) { selectedIndex = index }
     }
 
     func delete(item: ClipboardItem) {

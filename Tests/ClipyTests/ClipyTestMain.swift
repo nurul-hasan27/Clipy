@@ -25,6 +25,9 @@ struct ClipyTestMain {
             ThumbnailServiceTests.suite,
             ScreenshotCaptureTests.suite,
             FocusedDisplayTests.suite,
+            RedesignTests.suite,
+            ClipKindTests.suite,
+            SetupGuideTests.suite,
             PasteboardIntegrationTests.suite,
             PerformanceTests.suite
         ]

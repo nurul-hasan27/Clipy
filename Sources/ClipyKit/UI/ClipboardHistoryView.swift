@@ -1,149 +1,156 @@
 import SwiftUI
-import Combine
 
-/// The main clipboard panel content: search, category filters, card grid.
+/// Panel geometry shared by the view and its window.
+enum PanelLayout {
+    static let width: CGFloat = 780
+    static let corner: CGFloat = 30
+    static let padding: CGFloat = 14
+    static let gridSpacing: CGFloat = 10
+    static let bannerHeight: CGFloat = 40
+    static let emptyHeight: CGFloat = 168
+    private static let maxGridHeight: CGFloat = 512 // three rows
+    static let headerHeight: CGFloat = 32
+    static let headerGap: CGFloat = 16
+    private static let chrome: CGFloat = headerHeight + headerGap + padding * 2
+
+    /// The panel hugs its content: one header row, then the grid or empty state.
+    static func height(itemCount: Int, columns: Int, showsBanner: Bool) -> CGFloat {
+        let content: CGFloat
+        if itemCount == 0 {
+            content = emptyHeight
+        } else {
+            let rows = CGFloat((itemCount + max(columns, 1) - 1) / max(columns, 1))
+            content = min(rows * (ClipboardCardView.height + gridSpacing) - gridSpacing, maxGridHeight)
+        }
+        return chrome + content + (showsBanner ? bannerHeight + 10 : 0)
+    }
+}
+
+/// The main clipboard panel: search and category tabs in one row, card grid.
 struct ClipboardHistoryView: View {
     @ObservedObject var viewModel: ClipboardPanelViewModel
     @ObservedObject var store: ClipboardStore
+    @ObservedObject var settings: SettingsStore
     /// Live Accessibility-trust state; drives the auto-paste banner.
     @ObservedObject var accessibility: AccessibilityMonitor
     /// Incremented each time the panel is shown; triggers search focus + thumbnail refresh.
     var showToken: Int
 
+    /// The tile under the pointer. Purely visual: it never moves the selection.
+    @State private var hoveredClip: ClipboardItem.ID?
     @FocusState private var searchFocused: Bool
-    @State private var thumbnails: [UUID: NSImage] = [:]
+    @State private var pictures: [UUID: ClipPicture] = [:]
+    @State private var formats: [UUID: RichText] = [:]
     @Environment(\.colorScheme) private var colorScheme
+    private var palette: Palette { colorScheme.palette }
 
-    private let cardHeight: CGFloat = 168
-    private let gridSpacing: CGFloat = 12
+    private static let tabs: [(label: String, category: ClipboardContentType?)] = [
+        ("All", nil), ("Text", .text), ("Links", .url), ("Images", .image), ("Files", .files)
+    ]
+    private static let tabWidth: CGFloat = 66
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            if !accessibility.isTrusted {
-                accessibilityBanner
-            }
-            filterBar
-            Divider().opacity(0.5)
+            if !accessibility.isTrusted { accessibilityBanner }
             content
-            footer
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(panelBackground)
-        .clipShape(RoundedRectangle(cornerRadius: ClipyTheme.panelCorner, style: .continuous))
+        .padding(PanelLayout.padding)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .foregroundStyle(palette.ink)
+        .background(GlassBackground(radius: PanelLayout.corner))
         .onChange(of: showToken) { _ in
             searchFocused = true
             accessibility.refresh()
-            refreshThumbnails()
+            refreshLooks()
         }
+        .onChange(of: store.items.first?.id) { _ in refreshLooks() }
         .onAppear {
             searchFocused = true
-            refreshThumbnails()
+            refreshLooks()
         }
-    }
-
-    /// Persistent, actionable guidance while auto-paste is unavailable.
-    /// Never shown once Accessibility is granted.
-    private var accessibilityBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "lock.shield")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.orange)
-            Text("Auto-paste needs Accessibility")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.primary)
-            Spacer(minLength: 8)
-            Button {
-                PermissionManager.openAccessibilitySettings()
-            } label: {
-                Text("Grant Access")
-                    .font(.system(size: 11, weight: .semibold))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3.5)
-                    .background(Capsule().fill(Color.orange.opacity(0.18)))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Grant Accessibility access in System Settings")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(Color.orange.opacity(0.10))
-        .accessibilityElement(children: .combine)
     }
 
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-            TextField("Search clipboard…", text: $viewModel.query)
+        ZStack {
+            searchField.frame(maxWidth: .infinity, alignment: .leading)
+            tabBar
+        }
+        .frame(height: PanelLayout.headerHeight)
+        .padding(.bottom, PanelLayout.headerGap)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Glyph(art: .search, size: 15).foregroundStyle(palette.secondary)
+            TextField("", text: $viewModel.query)
                 .textFieldStyle(.plain)
+                .background(alignment: .leading) {
+                    // A system prompt is dimmed further than the design's.
+                    if viewModel.query.isEmpty { Text("Search").foregroundStyle(palette.secondary).accessibilityHidden(true) }
+                }
                 .font(.system(size: 14))
                 .focused($searchFocused)
-                .accessibilityLabel("Search clipboard history")
+                .accessibilityLabel("Search clipboard")
             if !viewModel.query.isEmpty {
-                Button {
-                    viewModel.query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                Button { viewModel.query = "" } label: {
+                    Glyph(art: .clear, size: 11).frame(width: 20, height: 20).contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .foregroundStyle(palette.secondary)
                 .accessibilityLabel("Clear search")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
+        .padding(.leading, 11)
+        .padding(.trailing, 7)
+        .frame(width: 190, height: 32)
+        .background(Capsule().fill(palette.track))
     }
 
-    private var filterBar: some View {
-        HStack(spacing: 6) {
-            filterChip(nil, label: "All")
-            filterChip(.text, label: "Text")
-            filterChip(.image, label: "Images")
-            filterChip(.url, label: "Links")
-            filterChip(.files, label: "Files")
-            filterChip(.screenshot, label: "Screenshots")
-            Spacer()
-            if store.isLoading {
-                ProgressControl()
-            } else {
-                Text("\(viewModel.visibleItems.count) item\(viewModel.visibleItems.count == 1 ? "" : "s")")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 10)
-    }
-
-    private func filterChip(_ category: ClipboardContentType?, label: String) -> some View {
-        let isOn = viewModel.category == category
-        return Button {
-            withAnimation(.easeOut(duration: 0.15)) { viewModel.category = category }
-        } label: {
-            HStack(spacing: 5) {
-                if let category {
-                    Circle()
-                        .fill(ClipyTheme.accent(for: category))
-                        .frame(width: 6, height: 6)
+    private var tabBar: some View {
+        let selected = Self.tabs.firstIndex { $0.category == viewModel.category } ?? 0
+        return ZStack(alignment: .leading) {
+            Capsule().fill(palette.track)
+            ControlBackground(radius: 13)
+                .frame(width: Self.tabWidth - 4, height: 26)
+                .offset(x: CGFloat(selected) * Self.tabWidth + 2)
+                .animation(.spring(response: 0.36, dampingFraction: 0.72), value: selected)
+            HStack(spacing: 0) {
+                ForEach(Self.tabs, id: \.label) { tab in
+                    Button { viewModel.category = tab.category } label: {
+                        Text(tab.label)
+                            .font(.system(size: 13, weight: .medium))
+                            .fixedSize()
+                            .frame(width: Self.tabWidth, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Filter: \(tab.label)")
+                    .accessibilityAddTraits(viewModel.category == tab.category ? .isSelected : [])
                 }
-                Text(label)
-                    .font(.system(size: 11.5, weight: isOn ? .semibold : .medium))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                Capsule().fill(isOn ? Color.primary.opacity(0.10) : Color.primary.opacity(0.04))
-            )
-            .foregroundStyle(isOn ? Color.primary : Color.secondary)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Filter: \(label)")
-        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .frame(width: Self.tabWidth * CGFloat(Self.tabs.count), height: 30)
+    }
+
+    /// Persistent, actionable guidance while auto-paste is unavailable.
+    /// Never shown once Accessibility is granted.
+    private var accessibilityBanner: some View {
+        HStack(spacing: 12) {
+            Glyph(art: .shield)
+            Text("Allow Accessibility so Clipy can paste for you.")
+                .font(.system(size: 14))
+            Spacer(minLength: 8)
+            Button("Grant Access") { PermissionManager.openAccessibilitySettings() }
+                .buttonStyle(PillButtonStyle(fill: Palette.primary))
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .frame(height: PanelLayout.bannerHeight)
+        .background(TileBackground(radius: PanelLayout.bannerHeight / 2))
+        .padding(.bottom, 10)
     }
 
     // MARK: Content
@@ -151,13 +158,7 @@ struct ClipboardHistoryView: View {
     @ViewBuilder
     private var content: some View {
         if store.isLoading {
-            VStack(spacing: 10) {
-                ProgressControl()
-                Text("Loading history…")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView().controlSize(.small).frame(height: PanelLayout.emptyHeight)
         } else if viewModel.visibleItems.isEmpty {
             emptyState
         } else {
@@ -166,128 +167,83 @@ struct ClipboardHistoryView: View {
     }
 
     private var cardGrid: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVGrid(
-                    columns: gridColumns,
-                    spacing: gridSpacing
-                ) {
+        // A tile that's gone can't report the pointer leaving.
+        let hovered = viewModel.visibleItems.contains { $0.id == hoveredClip } ? hoveredClip : nil
+        return ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: PanelLayout.gridSpacing), count: viewModel.columns),
+                          spacing: PanelLayout.gridSpacing) {
                     ForEach(Array(viewModel.visibleItems.enumerated()), id: \.element.id) { index, item in
                         ClipboardCardView(
                             item: item,
                             isSelected: index == viewModel.selectedIndex,
-                            thumbnail: thumbnails[item.id],
+                            isHovered: item.id == hovered,
+                            isAnotherHovered: hovered != nil && item.id != hovered,
+                            look: look(of: item),
                             onClick: { viewModel.paste(item: item) },
                             onCopyAgain: { viewModel.copy(item: item) },
                             onPin: { viewModel.togglePin(item: item) },
-                            onDelete: { viewModel.delete(item: item) }
+                            onDelete: { viewModel.delete(item: item) },
+                            onHover: { inside in
+                                if inside { hoveredClip = item.id } else if hoveredClip == item.id { hoveredClip = nil }
+                            }
                         )
-                        .frame(height: cardHeight)
                         .id(item.id)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(6) // room for the selection ring, also on a lifted tile
             }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .circular))
+            .padding(-6)
             // Scroll adjustment happens ONLY for keyboard-driven selection changes.
             // Pointer movement never mutates selection, so it can never scroll here.
             .onChange(of: viewModel.selectedIndex) { _ in
-                if let item = viewModel.selectedItem {
-                    proxy.scrollTo(item.id, anchor: .center)
-                }
+                if let item = viewModel.selectedItem { proxy.scrollTo(item.id) }
             }
-        }
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { updateColumns(width: geo.size.width) }
-                    .onChange(of: geo.size.width) { width in
-                        updateColumns(width: width)
-                    }
+            .onChange(of: showToken) { _ in
+                hoveredClip = nil
+                if let first = viewModel.visibleItems.first { proxy.scrollTo(first.id, anchor: .bottom) }
             }
-        )
-    }
-
-    private var gridColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: gridSpacing), count: viewModel.columns)
-    }
-
-    private func updateColumns(width: CGFloat) {
-        let computed = max(2, Int((width + gridSpacing) / (172 + gridSpacing)))
-        if computed != viewModel.columns {
-            viewModel.columns = computed
         }
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(ClipyTheme.accent(for: .text).opacity(0.12))
-                    .frame(width: 64, height: 64)
-                Image(systemName: store.items.isEmpty ? "doc.on.clipboard" : "magnifyingglass")
-                    .font(.system(size: 26, weight: .medium))
-                    .foregroundStyle(ClipyTheme.accent(for: .text))
-            }
-            Text(store.items.isEmpty ? "Your clipboard history is empty" : "No matches")
-                .font(.system(size: 14, weight: .semibold))
+        VStack(spacing: 6) {
+            Text(store.items.isEmpty ? "Nothing copied yet" : "No clips found")
+                .font(.system(size: 18, weight: .semibold))
             Text(store.items.isEmpty
-                 ? "Copy anything — text, links, images or files — and it will appear here."
-                 : "Try a different search or filter.")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 260)
+                 ? "Copy something with ⌘C and it will wait for you here."
+                 : "Try a shorter word or another tab.")
+                .font(.system(size: 14))
+                .foregroundStyle(palette.secondary)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .frame(height: PanelLayout.emptyHeight)
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: Footer
+    // MARK: Looks
 
-    private var footer: some View {
-        HStack(spacing: 14) {
-            keyHint(key: "↑↓←→", label: "Navigate")
-            keyHint(key: "↩", label: "Paste")
-            keyHint(key: "⌫", label: "Delete")
-            keyHint(key: "esc", label: "Close")
-            Spacer()
-            Text("Clipy · stays on this Mac")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .background(Color.primary.opacity(0.03))
+    private func look(of item: ClipboardItem) -> ClipLook {
+        let rich = formats[item.id]
+        return ClipLook(kind: ClipKindCache.kind(of: item, rich: rich),
+                        rich: rich, picture: pictures[item.id])
     }
 
-    private func keyHint(key: String, label: String) -> some View {
-        HStack(spacing: 4) {
-            Text(key)
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.07)))
-            Text(label)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    // MARK: Background & thumbnails
-
-    private var panelBackground: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: ClipyTheme.panelCorner, style: .continuous)
-                .fill(.regularMaterial)
-            RoundedRectangle(cornerRadius: ClipyTheme.panelCorner, style: .continuous)
-                .fill(colorScheme == .dark ? Color.black.opacity(0.18) : Color.white.opacity(0.22))
-        }
-    }
-
-    private func refreshThumbnails() {
+    /// Loads thumbnails and formatting that aren't in memory yet.
+    private func refreshLooks() {
         let pending = store.items.filter {
-            ($0.type == .image || $0.type == .files || $0.type == .screenshot) && thumbnails[$0.id] == nil
+            ($0.type == .image || $0.type == .files || $0.type == .screenshot) && pictures[$0.id] == nil
+        }
+        let unread = store.items.filter { $0.type == .richText && formats[$0.id] == nil }
+        if !unread.isEmpty {
+            Task {
+                for item in unread where formats[item.id] == nil {
+                    guard let payload = await store.payload(for: item) else { continue }
+                    let rich = await Task.detached(priority: .userInitiated) { RichText(payload) }.value
+                    if let rich { formats[item.id] = rich }
+                }
+            }
         }
         guard !pending.isEmpty else { return }
         Task {
@@ -299,17 +255,26 @@ struct ClipboardHistoryView: View {
                         (item.id, await store.thumbnail(for: item))
                     }
                 }
-                for await (id, image) in group where image != nil {
-                    thumbnails[id] = image
+                for await (id, image) in group {
+                    if let image { pictures[id] = ClipPicture(image) }
                 }
             }
         }
     }
 }
 
-private struct ProgressControl: View {
-    var body: some View {
-        ProgressView()
-            .controlSize(.small)
+/// Remembers each clip's kind, so scrolling doesn't re-read its text.
+@MainActor
+private enum ClipKindCache {
+    private struct Key: Hashable { let id: UUID, isRead: Bool }
+    private static var kinds: [Key: ClipKind] = [:]
+
+    static func kind(of item: ClipboardItem, rich: RichText?) -> ClipKind {
+        let key = Key(id: item.id, isRead: rich != nil)
+        if let kind = kinds[key] { return kind }
+        if kinds.count > 4_000 { kinds.removeAll() }
+        let kind = ClipKind.of(item, rich: rich)
+        kinds[key] = kind
+        return kind
     }
 }

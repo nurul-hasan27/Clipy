@@ -64,4 +64,4 @@ The cat has six moods, from playful to fast asleep. Choose one, or hide it, in *
 
 ---
 
-<sub>Clipurr was called Clipy before. Until it's on the App Store, you can still download <a href="https://github.com/nurul-hasan27/Clipy/releases/latest">Clipy 2.1.0</a>, for Macs with Apple silicon.<br>© 2027 Nurul Hasan. All rights reserved.</sub>
+<sub>Clipurr was called Clipy before. Until it's on the App Store, you can still download <a href="https://github.com/nurul-hasan27/Clipurr/releases/latest">Clipy 2.1.0</a>, for Macs with Apple silicon.<br>© 2027 Nurul Hasan. All rights reserved.</sub>

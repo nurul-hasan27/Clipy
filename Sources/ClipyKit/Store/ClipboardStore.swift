@@ -138,6 +138,12 @@ final class ClipboardStore: ObservableObject {
         schedulePersist()
     }
 
+    func setPictureText(_ text: String, for id: UUID) {
+        guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        items[idx].pictureText = text
+        schedulePersist()
+    }
+
     func touch(_ id: UUID) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         items[idx].lastUsedAt = Date()
@@ -157,6 +163,39 @@ final class ClipboardStore: ObservableObject {
     func thumbnailData(for id: UUID) async -> Data? {
         await disk.thumbnailData(for: id)
     }
+
+#if APPSTORE
+    // MARK: Backup
+
+    func writeBackup(to url: URL, progress: @MainActor (Double) -> Void = { _ in }) async throws {
+        try await BackupFile.write(items, from: disk, to: url, progress: progress)
+    }
+
+    /// Adds a backup's clips to the history. Clips that are here already stay as they are.
+    func addBackup(from url: URL) async throws {
+        var known = Set(items.map(\.fingerprint))
+        var added: [ClipboardItem] = []
+        try await BackupFile.read(url) { clip in
+            guard known.insert(clip.item.fingerprint).inserted else { return }
+            let old = clip.item, id = UUID()
+            let payload = PasteboardPayload(fileUrls: clip.files, entries: clip.entries.map { .init(type: $0.type, data: $0.data) })
+            let path = try await disk.savePayload(payload, for: id)
+            added.append(ClipboardItem(
+                id: id, capturedAt: old.capturedAt, lastUsedAt: old.lastUsedAt, type: old.type, isPinned: old.isPinned,
+                textPreview: old.textPreview, searchText: old.searchText, characterCount: old.characterCount,
+                urlAbsoluteString: old.urlAbsoluteString, fileNames: old.fileNames, fileCount: old.fileCount,
+                filesMissing: clip.files.contains { !FileManager.default.fileExists(atPath: $0.path) },
+                imagePixelWidth: old.imagePixelWidth, imagePixelHeight: old.imagePixelHeight, imageByteSize: old.imageByteSize,
+                imageFormat: old.imageFormat, sourceAppBundleID: old.sourceAppBundleID, sourceAppName: old.sourceAppName,
+                payloadPath: path, fingerprint: old.fingerprint, pasteboardTypeCount: old.pasteboardTypeCount,
+                pictureText: old.pictureText))
+        }
+        items = (items + added).sorted { $0.capturedAt > $1.capturedAt }
+        enforceLimit()
+        schedulePersist()
+        AppLogger.store.info("Backup restored: \(added.count, privacy: .public) clips added")
+    }
+#endif
 
     // MARK: Limits & retention
 
@@ -273,7 +312,7 @@ final class ClipboardStore: ObservableObject {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             let q = trimmed.lowercased()
-            result = result.filter { $0.searchText.contains(q) }
+            result = result.filter { $0.searchText.contains(q) || $0.pictureText?.range(of: q, options: .caseInsensitive) != nil }
         }
         return result
     }

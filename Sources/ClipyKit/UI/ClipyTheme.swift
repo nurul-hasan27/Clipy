@@ -159,7 +159,7 @@ final class SoftShadow {
     private static let margin: CGFloat = 150
     private let panel: NSPanel
     private unowned let host: NSWindow
-    private var resizeObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
 
     init(host: NSWindow, radius: CGFloat) {
         self.host = host
@@ -180,15 +180,24 @@ final class SoftShadow {
         hosting.sizingOptions = []
         panel.contentView = hosting
         host.hasShadow = false
-        resizeObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResizeNotification, object: host, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.fit() }
+        // A child window is moved by steps, which can drift from a host that is
+        // being animated. Its place is set outright instead.
+        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: host, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.fit() }
+            })
         }
     }
 
-    deinit { if let resizeObserver { NotificationCenter.default.removeObserver(resizeObserver) } }
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
-    private func fit() { panel.setFrame(host.frame.insetBy(dx: -Self.margin, dy: -Self.margin), display: true) }
+    private var place: NSRect { host.frame.insetBy(dx: -Self.margin, dy: -Self.margin) }
+    var isInPlace: Bool { panel.parent === host && panel.frame == place }
+
+    func fit() {
+        guard panel.frame != place else { return }
+        panel.setFrame(place, display: panel.frame.size != place.size)
+    }
 
     func show() {
         panel.level = host.level
@@ -307,16 +316,18 @@ struct ControlBackground: View {
 /// Pill-shaped text button used across Settings.
 struct PillButtonStyle: ButtonStyle {
     var fill: [Color]?
+    var height: CGFloat = 28
+    var textSize: CGFloat = 13
     @Environment(\.colorScheme) private var colorScheme
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: .medium))
+            .font(.system(size: textSize, weight: .medium))
             .foregroundStyle(fill == nil ? colorScheme.palette.ink : .white)
             .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(height: 28)
-            .background(ControlBackground(radius: 14, fill: fill))
+            .padding(.horizontal, height / 2)
+            .frame(height: height)
+            .background(ControlBackground(radius: height / 2, fill: fill))
             .contentShape(Capsule())
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
@@ -400,6 +411,8 @@ struct Glyph: View {
 
 extension Glyph.Art {
     static let search = Self(16, 16, lineWidth: 1.7, stroke: "M10.5 10.5 L14 14", circles: [(6.8, 6.8, 4.9)])
+    /// A T between viewfinder corners: the words in a picture.
+    static let words = Self(16, 16, lineWidth: 1.3, stroke: "M2 5 V3.4 A1.4 1.4 0 0 1 3.4 2 H5 M11 2 H12.6 A1.4 1.4 0 0 1 14 3.4 V5 M14 11 V12.6 A1.4 1.4 0 0 1 12.6 14 H11 M5 14 H3.4 A1.4 1.4 0 0 1 2 12.6 V11 M5.2 5.4 H10.8 M8 5.4 V10.9")
     static let pin = Self(16, 16, lineWidth: 1.2,
                           stroke: "M5.3 1.9 H10.7 M6.2 1.9 L5.8 6.9 C4.5 7.4 3.6 8.5 3.6 9.7 H12.4 C12.4 8.5 11.5 7.4 10.2 6.9 L9.8 1.9 M8 9.7 V14.4")
     static let pinned = Self(16, 16, lineWidth: 0,
@@ -433,6 +446,8 @@ extension Glyph.Art {
                              stroke: "M3 3 L17 17 M8 5.2 C8.6 5.1 9.3 5 10 5 C14 5 16.8 8 18 10 C17.5 10.9 16.7 12 15.5 13 M12.5 14.6 C11.7 14.9 10.9 15 10 15 C6 15 3.2 12 2 10 C2.7 8.8 3.9 7.4 5.5 6.4")
     static let drive = Self(20, 20, lineWidth: 1.6,
                             stroke: "M3 11 L5 4.5 H15 L17 11 V15.5 H3 Z M3 11 H17 M13.5 13.3 H14.5")
+    static let trayDown = Self(18, 18, lineWidth: 1.6, stroke: "M9 3 V11 M5.8 8 L9 11.2 L12.2 8 M3.2 12.4 V14 A1.4 1.4 0 0 0 4.6 15.4 H13.4 A1.4 1.4 0 0 0 14.8 14 V12.4")
+    static let laptop = Self(18, 18, lineWidth: 1.6, stroke: "M4 3.6 H14 A1 1 0 0 1 15 4.6 V11.4 H3 V4.6 A1 1 0 0 1 4 3.6 Z M1.4 14 H16.6")
 }
 
 // MARK: - Clip kinds

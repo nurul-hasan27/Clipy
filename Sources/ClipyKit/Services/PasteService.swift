@@ -68,7 +68,20 @@ final class PasteService {
     // MARK: Paste pipeline
 
     private func performPaste(item: ClipboardItem) async {
-        let originalChangeCount = NSPasteboard.general.changeCount
+        guard Edition.pastes else {
+            // Not allowed to paste, which is fine: copy, and say what's next.
+            await copyToClipboard(item: item)
+            onFallbackCopy?("Copied. Press ⌘V to paste it.")
+            return
+        }
+#if !APPSTORE || PASTE_FOR_YOU
+        await pasteIntoTarget(item: item)
+#endif
+    }
+
+#if !APPSTORE || PASTE_FOR_YOU
+    private func pasteIntoTarget(item: ClipboardItem) async {
+        let originalChangeCount = NSPasteboard.clips.changeCount
 
         guard let payload = await store.payload(for: item) else {
             AppLogger.paste.error("Paste stage=aborted reason=payloadMissingFromDisk")
@@ -77,7 +90,7 @@ final class PasteService {
         AppLogger.paste.info("Paste stage=payloadLoaded entries=\(payload.entries.count, privacy: .public) fileURLs=\(payload.fileUrls.count, privacy: .public)")
 
         // 1. Snapshot the current clipboard so we can restore it afterwards.
-        let snapshot = ClipboardCapture.snapshot(from: .general)
+        let snapshot = ClipboardCapture.snapshot(from: .clips)
         AppLogger.paste.info("Paste stage=snapshotTaken hasSnapshot=\(snapshot != nil, privacy: .public) originalChangeCount=\(originalChangeCount, privacy: .public)")
 
         // 2. Resolve the paste target BEFORE hiding the panel.
@@ -106,10 +119,10 @@ final class PasteService {
         store.touch(item.id)
         // The changeCount produced by OUR write. The restore step must only
         // proceed while the pasteboard still holds exactly what we wrote.
-        let expectedChangeCount = NSPasteboard.general.changeCount
+        let expectedChangeCount = NSPasteboard.clips.changeCount
         // Pre-keystroke verification: does the board represent everything the
         // item captured at the exact moment ⌘V is about to be sent?
-        let fileUrlsOnBoard = NSPasteboard.general.readObjects(
+        let fileUrlsOnBoard = NSPasteboard.clips.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true])?.count ?? -1
         AppLogger.paste.info("Paste stage=itemWritten expectedChangeCount=\(expectedChangeCount, privacy: .public) itemType=\(item.type.rawValue, privacy: .public) capturedFileCount=\(item.fileCount, privacy: .public) fileUrlsOnBoard=\(fileUrlsOnBoard, privacy: .public)")
@@ -122,6 +135,8 @@ final class PasteService {
             }
             // Give the pasteboard write a moment to settle, then send ⌘V.
             try? await Task.sleep(nanoseconds: UInt64(configuration.pasteDelay * 1_000_000_000))
+            await Self.keysReleased()
+            await Self.bringForward(target.pid)
             guard !Self.isProcessDead(target.pid) else {
                 AppLogger.paste.warning("Paste stage=aborted reason=targetDied pid=\(target.pid, privacy: .public)")
                 onFallbackCopy?("Copied — the previous app closed before it could receive the paste.")
@@ -149,7 +164,7 @@ final class PasteService {
 
     /// Restores the snapshot only if the user hasn't copied something new meanwhile.
     private func restoreSnapshotIfUnchanged(_ snapshot: PasteboardPayload, expectedChangeCount: Int) async {
-        let current = NSPasteboard.general.changeCount
+        let current = NSPasteboard.clips.changeCount
         guard current == expectedChangeCount else {
             AppLogger.paste.info("Paste stage=restoreSkipped expected=\(expectedChangeCount, privacy: .public) actual=\(current, privacy: .public)")
             return
@@ -157,6 +172,25 @@ final class PasteService {
         monitor.suppressNextChange()
         ClipboardWriter.write(snapshot)
         AppLogger.paste.info("Paste stage=restored")
+    }
+
+    /// Waits until Return is up again: a clip picked with the keyboard would
+    /// otherwise send ⌘V while the user's own key is still down.
+    private static func keysReleased() async {
+        let end = Date().addingTimeInterval(0.8)
+        while Date() < end, [36, 76].contains(where: { CGEventSource.keyState(.combinedSessionState, key: $0) }) {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    /// With Settings open, this app is in front and the other one wouldn't
+    /// take ⌘V, so it goes first.
+    private static func bringForward(_ pid: pid_t) async {
+        guard NSRunningApplication.current.isActive, let target = NSRunningApplication(processIdentifier: pid) else { return }
+        if #available(macOS 14.0, *) { NSApp.yieldActivation(to: target) }
+        target.activate(options: [])
+        let end = Date().addingTimeInterval(0.6)
+        while !target.isActive, Date() < end { try? await Task.sleep(nanoseconds: 20_000_000) }
     }
 
     // MARK: Keystroke injection
@@ -177,6 +211,7 @@ final class PasteService {
         AppLogger.paste.info("Paste stage=keyEventPosted pid=\(pid, privacy: .public) keyCode=\(kVK_ANSI_V, privacy: .public) flags=command keyDown+keyUp")
         return true
     }
+#endif
 
     nonisolated static func isProcessDead(_ pid: pid_t) -> Bool {
         kill(pid, 0) == -1 && errno == ESRCH

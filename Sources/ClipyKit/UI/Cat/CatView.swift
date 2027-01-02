@@ -108,10 +108,17 @@ final class CatCompanion {
         panel.level = host.level
         panel.collectionBehavior = host.collectionBehavior
         panel.alphaValue = host.alphaValue
-        panel.setFrameOrigin(NSPoint(x: host.frame.maxX - CatView.size.width - Self.margin,
-                                     y: host.frame.maxY + Self.rise - CatView.size.height - Self.margin))
+        fit()
         if panel.parent == nil { host.addChildWindow(panel, ordered: .above) }
     }
+
+    private var place: NSPoint {
+        NSPoint(x: host.frame.maxX - CatView.size.width - Self.margin,
+                y: host.frame.maxY + Self.rise - CatView.size.height - Self.margin)
+    }
+    var isInPlace: Bool { panel.parent === host && panel.frame.origin == place }
+
+    func fit() { if panel.frame.origin != place { panel.setFrameOrigin(place) } }
 
     func fade(to alpha: CGFloat) {
         panel.animator().alphaValue = alpha

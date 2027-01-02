@@ -1,0 +1,13 @@
+// Everything that identifies the App Store version. Change it here only.
+// The app ID can't be changed after the first upload to App Store Connect.
+APP_NAME = Clipurr
+PRODUCT_BUNDLE_IDENTIFIER = com.nurulhasan.clipurr
+MARKETING_VERSION = 1.0.0
+// Raise this by one for every upload.
+CURRENT_PROJECT_VERSION = 4
+// Has to exist before the app is submitted. ($() keeps // from starting a comment.)
+PRIVACY_POLICY_URL = https:/$()/clipurr.vercel.app/privacy
+// Lets the app paste for people who allow it. If App Review rejects that, leave
+// the value empty: picking a clip then only copies it, and nothing else changes.
+PASTE_IN_APPS = PASTE_FOR_YOU
+DEVELOPMENT_TEAM = 6NNWP5NQ7Z

@@ -1,0 +1,28 @@
+{
+  "appPolicies" : { "eula" : "", "policies" : [ { "locale" : "en_US", "policyText" : "", "policyURL" : "" } ] },
+  "identifier" : "C11B5701",
+  "nonRenewingSubscriptions" : [],
+  "products" : [
+    {
+      "displayPrice" : "0.00",
+      "familyShareable" : false,
+      "internalID" : "C11B5702",
+      "localizations" : [ { "description" : "Everything in Clipurr, free for 7 days", "displayName" : "7-day Trial", "locale" : "en_US" } ],
+      "productID" : "com.nurulhasan.clipurr.trial",
+      "referenceName" : "7-day Trial",
+      "type" : "NonConsumable"
+    },
+    {
+      "displayPrice" : "1.99",
+      "familyShareable" : false,
+      "internalID" : "C11B5703",
+      "localizations" : [ { "description" : "Keep Clipurr for good. One payment.", "displayName" : "Clipurr, Pay Once", "locale" : "en_US" } ],
+      "productID" : "com.nurulhasan.clipurr.unlock",
+      "referenceName" : "Pay Once",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : { "_locale" : "en_US", "_storefront" : "USA" },
+  "subscriptionGroups" : [],
+  "version" : { "major" : 4, "minor" : 0 }
+}

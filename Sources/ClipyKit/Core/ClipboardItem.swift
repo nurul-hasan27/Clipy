@@ -37,6 +37,9 @@ struct ClipboardItem: Identifiable, Codable, Hashable, Sendable {
 
     var pasteboardTypeCount: Int
 
+    /// The words found in a picture (App Store version). Nil until it's been read, "" if it has none.
+    var pictureText: String?
+
     var age: TimeInterval { Date().timeIntervalSince(capturedAt) }
 }
 

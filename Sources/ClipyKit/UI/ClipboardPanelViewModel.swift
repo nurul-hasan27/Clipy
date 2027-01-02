@@ -145,6 +145,13 @@ final class ClipboardPanelViewModel: ObservableObject {
         Task { await pasteService.copyToClipboard(item: item) }
     }
 
+    /// Copies the words in a picture. They become a clip of their own.
+    func copyText(of item: ClipboardItem) {
+        guard let text = item.pictureText, !text.isEmpty else { return }
+        NSPasteboard.clips.clearContents()
+        NSPasteboard.clips.setString(text, forType: .string)
+    }
+
     func togglePin(item: ClipboardItem) {
         let selected = selectedItem?.id
         store.togglePin(item.id)

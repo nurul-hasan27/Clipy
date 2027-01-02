@@ -33,10 +33,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
+#if APPSTORE && DEBUG
+        // The tests run inside the app and only need its process.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
+#endif
         settings = .shared
 
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let storeDir = appSupport.appendingPathComponent("Clipy", isDirectory: true)
+        let storeDir = appSupport.appendingPathComponent(Edition.isAppStore ? "History" : "Clipy", isDirectory: true)
 
         store = ClipboardStore(directory: storeDir,
                                limit: settings.historyLimit == 0 ? nil : settings.historyLimit,
@@ -57,8 +61,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showSettings()
         }
 
+#if APPSTORE
+        BackupCenter.shared = BackupCenter(store: store, settings: settings)
+        pictureText = PictureText(store: store) { [settings] in settings!.readsPictures && Shop.shared.access.isOpen }
+#endif
+
         menuBar = MenuBarController(settings: settings)
-        menuBar.onTogglePanel = { [weak self] in self?.panelController.toggle() }
+        menuBar.isSaving = { [weak self] in self?.isSaving ?? true }
+        menuBar.onTogglePanel = { [weak self] in self?.togglePanel() }
         menuBar.onOpenSettings = { [weak self] in self?.showSettings() }
         menuBar.onOpenScreenshotsFolder = { [weak self] in self?.captureService.openCapturesFolder() }
         menuBar.install()
@@ -66,8 +76,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         wireMonitor()
         wirePasteFallback()
         registerHotkey(settings.hotkey)
+#if APPSTORE
+        ScreenshotFolder.shared.onChange = { [weak self] in
+            if self?.wasWatching == true { self?.captureService.rescan() }
+        }
+#else
         installScreenshotShortcut()
         prepareFocusedCapture()
+#endif
         wireSettings()
         installEditMenu()
 
@@ -78,17 +94,31 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Task {
             await store.load()
+#if APPSTORE
+            Relaunch.flush = { [weak self] in self?.store.flush() }
+            await Shop.shared.start() // decides whether clips may be saved
+            followShop()
+            if isSaving { monitor.checkPasteboard(force: true) }
+#if DEBUG
+            if ProcessInfo.processInfo.environment["CLIPS_SHOW"] != nil { return }
+#endif
+            if !settings.hasCompletedWelcome { showSetupGuide() } else if Relaunch.takeReturnPage() != nil { showSettings() }
+#else
             // Capture whatever is already on the clipboard at launch.
             if settings.monitoringEnabled { monitor.checkPasteboard(force: true) }
             // Start watching native screenshot / screen-recording locations.
             captureService.start()
+#endif
         }
 
+#if !APPSTORE
         applyMonitoring(settings.monitoringEnabled)
+#endif
 
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(wokeUp),
                                                           name: NSWorkspace.didWakeNotification, object: nil)
 
+#if !APPSTORE
         URLSchemeHandler.install(toggle: { [weak self] in self?.panelController.toggle() },
                                  settings: { [weak self] in self?.showSettings() },
                                  guide: { [weak self] in self?.showSetupGuide() },
@@ -96,12 +126,106 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                                  diagnosticKeyV: { [weak self] in
                                      self?.panelController.routeDiagnosticSearchPaste()
                                  })
+#elseif DEBUG
+        // For checking a debug build without touching its keyboard or menu.
+        if let seconds = ProcessInfo.processInfo.environment["CLIPS_CLOSE"].flatMap(Double.init) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                for window in NSApp.windows where window.isVisible { (window as? GlassWindow)?.onClose?() }
+            }
+        }
+        switch ProcessInfo.processInfo.environment["CLIPS_SHOW"] {
+        case "panel": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.panelController.show() }
+        case "pictures": Task { @MainActor in
+            let look = ProcessInfo.processInfo.environment
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            self.settings.appearance = look["CLIPS_LOOK"].flatMap(SettingsStore.Appearance.init) ?? .light
+            self.settings.catPreview = look["CLIPS_CAT"].flatMap(CatPose.init)
+            await StorePictures.addClips(to: self.store)
+            self.settings.privateUntil = look["CLIPS_PRIVATE"].flatMap(Double.init).map { Date().addingTimeInterval($0) }
+            if look["CLIPS_PAGE"] != nil { self.showSettings() } else { self.panelController.show() }
+            if look["CLIPS_TAB"] == "pinned" { self.panelController.viewModel.filter = .pinned }
+            // The pictures need a sharp (Retina) display.
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard let sharp = NSScreen.screens.first(where: { $0.backingScaleFactor >= 2 })?.visibleFrame else { return }
+            for window in NSApp.windows where window.isVisible && window.childWindows?.isEmpty == false {
+                window.setFrameOrigin(NSPoint(x: sharp.midX - window.frame.width / 2, y: sharp.midY - window.frame.height / 2))
+            }
+        }
+        case "guide": Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            NSApp.appearance = ProcessInfo.processInfo.environment["CLIPS_LOOK"] == "dark" ? NSAppearance(named: .darkAqua) : NSAppearance(named: .aqua)
+            self.showSetupGuide()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let sharp = NSScreen.screens.first(where: { $0.backingScaleFactor >= 2 })?.visibleFrame else { return }
+            for window in NSApp.windows where window.isVisible && window.childWindows?.isEmpty == false {
+                window.setFrameOrigin(NSPoint(x: sharp.midX - window.frame.width / 2, y: sharp.midY - window.frame.height / 2))
+            }
+        }
+        case "reset": DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            self.store.clearAll(keepingPinned: false)
+            UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
+        }
+        case "folder": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { ScreenshotFolder.shared.choose() }
+        case "settings": DispatchQueue.main.async { self.showSettings() }
+        case "words": DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            if let item = self.store.items.first(where: { $0.pictureText?.isEmpty == false }) { self.panelController.viewModel.copyText(of: item) }
+        }
+        case "practice": Task { @MainActor in
+            let shop = Shop.shared
+            @MainActor func say(_ step: String) { FileHandle.standardError.write(Data("PRACTICE \(step): \(shop.access) \(shop.activity)\n".utf8)) }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            shop.practice(daysAgo: nil); say("fresh")
+            _ = await shop.startTrial(in: nil); say("trial")
+            shop.practice(daysAgo: 5.5); say("day 6")
+            shop.practice(daysAgo: 7.1); say("day 8")
+            _ = await shop.restore(); say("restore")
+            shop.clearMessage(); say("closed")
+            _ = await shop.payOnce(in: nil); say("paid")
+            shop.practice(daysAgo: nil); say("start over")
+        }
+        case "drill": Task { @MainActor in
+            // Opens and closes the panel quickly, at odd moments, and checks that its parts stay together.
+            @MainActor func say(_ text: String) { FileHandle.standardError.write(Data("DRILL \(text)\n".utf8)) }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            var apart = 0
+            for round in 0..<20 {
+                for _ in 0..<(round % 5 * 2 + 1) {
+                    self.panelController.toggle()
+                    try? await Task.sleep(nanoseconds: UInt64((round * 37) % 170 + 5) * 1_000_000)
+                }
+                try? await Task.sleep(nanoseconds: 420_000_000)
+                if !self.panelController.isVisible || !self.panelController.isAligned { apart += 1; say("round \(round) visible=\(self.panelController.isVisible) aligned=\(self.panelController.isAligned)") }
+                self.panelController.hide()
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                if self.panelController.isVisible { apart += 1; say("round \(round) stayed open") }
+            }
+            say("apart=\(apart) of 20")
+        }
+        case "return": Task { @MainActor in
+            // Picks the first clip with a Return key event, as from the keyboard.
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            self.panelController.show()
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            self.panelController.pressReturnForTest()
+        }
+        case "offer": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { PanelGate.showOffer() }
+        case "pick": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.runDiagnosticPaste() }
+        default: break
+        }
+        if ProcessInfo.processInfo.environment["CLIPS_REPORT"] != nil {
+            store.$items.debounce(for: 0.5, scheduler: DispatchQueue.main).sink { items in
+                FileHandle.standardError.write(Data("ITEMS \(items.map { "\($0.type.rawValue):\($0.textPreview ?? "")\($0.filesMissing ? " MISSING" : "")" })\n".utf8))
+            }.store(in: &cancellables)
+        }
+#endif
 
         scheduleRetentionCheck()
 
+#if !APPSTORE
         if !settings.hasCompletedWelcome {
             showSetupGuide()
         }
+#endif
 
         AppLogger.ui.info("Clipy finished launching")
     }
@@ -109,7 +233,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         captureService?.stop()
         hotkeyManager?.unregister()
+#if !APPSTORE
         hotkeyManager?.unregisterScreenshotShortcut()
+#endif
         store?.flush()
     }
 
@@ -178,9 +304,75 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
         settings.$monitoringEnabled.dropFirst().removeDuplicates()
             .receive(on: DispatchQueue.main) // the menu bar icon reads the setting itself
-            .sink { [weak self] in self?.applyMonitoring($0) }
+            .sink { [weak self] in
+#if APPSTORE
+                _ = $0
+                self?.updateSaving()
+#else
+                self?.applyMonitoring($0)
+#endif
+            }
             .store(in: &cancellables)
     }
+
+#if APPSTORE
+    // MARK: Trial, Private mode and access
+
+    private var savingTimer: Timer?
+    private var pictureText: PictureText!
+
+    /// Clips are saved while the trial runs or the app is bought, unless the
+    /// user paused it, is in Private mode, or doesn't let the app read copies.
+    private var isSaving: Bool {
+        settings.monitoringEnabled && !settings.isPrivate && Shop.shared.access.isOpen && ClipboardAccess.state != .blocked
+    }
+
+    private func followShop() {
+        Publishers.Merge3(Shop.shared.$access.map { _ in () }, settings.$privateUntil.map { _ in () }, settings.$readsPictures.map { _ in () })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in
+                self?.updateSaving()
+                self?.pictureText.readNext()
+            }
+            .store(in: &cancellables)
+        // Notices when System Settings changes the access, and when Private mode runs out.
+        savingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let end = self.settings.privateUntil, end <= Date() { self.settings.privateUntil = nil }
+                self.updateSaving()
+            }
+        }
+        savingTimer?.tolerance = 0.5
+    }
+
+    private var wasSaving: Bool?
+    private var wasWatching: Bool?
+
+    private func updateSaving() {
+        // Screenshots don't come from the clipboard, so pausing leaves them on.
+        let watching = Shop.shared.access.isOpen && !settings.isPrivate
+        if watching != wasWatching {
+            wasWatching = watching
+            if watching { captureService.start() } else { captureService.stop() }
+        }
+        guard isSaving != wasSaving else { return }
+        wasSaving = isSaving
+        applyMonitoring(isSaving)
+    }
+
+    /// Before the trial starts there is nothing to show but the guide.
+    private func togglePanel() {
+        switch Shop.shared.access {
+        case .checking: break
+        case .new: showSetupGuide()
+        default: panelController.toggle()
+        }
+    }
+#else
+    private var isSaving: Bool { settings.monitoringEnabled }
+    private func togglePanel() { panelController.toggle() }
+#endif
 
     private func wirePasteFallback() {
         pasteService.onFallbackCopy = { [weak self] message in
@@ -203,16 +395,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if let error = hotkeyManager.register(shortcut) {
             AppLogger.hotkey.error("Hotkey registration issue: \(error.localizedDescription, privacy: .public)")
             DispatchQueue.main.async {
-                self.toast.show(message: "Clipy: \(error.localizedDescription)")
+                self.toast.show(message: "\(Edition.name): \(error.localizedDescription)")
             }
         }
         hotkeyManager.onKeyDown = { [weak self] in
             // The guide asks people to try the shortcut and answers it itself.
             if self?.setupGuide?.shortcutPressed() == true { return }
-            self?.panelController.toggle()
+            self?.togglePanel()
         }
     }
 
+#if !APPSTORE
     /// ⌘⇧3 with several displays captures only the one in use, then shows the
     /// native preview; otherwise macOS handles it (⌘⇧4 / ⌘⇧5 are always
     /// native). The event tap needs Accessibility, so it is retried as soon as
@@ -297,11 +490,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         toast.show(message: "⌘⇧3 now captures only the display you're using.")
         return true
     }
+#endif
 
     @objc private func wokeUp() {
-        if settings.monitoringEnabled { monitor.checkPasteboard() }
+        if isSaving { monitor.checkPasteboard() }
         // Directory vnodes can go stale across sleep; re-check capture
         // locations and any recordings that finished while asleep.
+#if APPSTORE
+        Task { await Shop.shared.refresh() } // the trial may have ended overnight
+        guard wasWatching == true else { return }
+#endif
         captureService?.rescan()
     }
 
@@ -339,7 +537,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.setupGuide = nil
                 guard self.settings.hasCompletedWelcome else { return }
                 let keys = GlobalHotkeyManager.keycaps(for: self.settings.hotkey).joined()
-                self.toast.show(title: "Clipy lives up here.", message: "Press \(keys) any time.", below: self.menuBar.iconFrame)
+                self.toast.show(title: "\(Edition.name) lives up here.", message: "Press \(keys) any time.", below: self.menuBar.iconFrame)
             })
         }
         setupGuide?.show()

@@ -9,6 +9,7 @@ build/
 
 # Xcode
 *.xcodeproj/
+!AppStore/AppStore.xcodeproj/
 *.xcworkspace/
 xcuserdata/
 DerivedData/

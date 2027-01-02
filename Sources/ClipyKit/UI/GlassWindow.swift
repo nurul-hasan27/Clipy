@@ -31,6 +31,14 @@ final class GlassWindow: NSWindow {
         DispatchQueue.main.async { [weak self] in self?.makeFirstResponder(nil) }
     }
 
+    /// A closed window's views would go on drawing their cats. Waits a moment,
+    /// because the click that closed the window is still being handled.
+    func dropContent() {
+        DispatchQueue.main.async { [self] in
+            if !isVisible { contentView = nil }
+        }
+    }
+
     override func orderOut(_ sender: Any?) {
         shadowBeneath.hide()
         super.orderOut(sender)
@@ -54,26 +62,32 @@ final class SettingsWindowController {
     private let window: GlassWindow
     private let cat: CatCompanion
     private let settings: SettingsStore
+    private var makeContent: () -> NSView
 
     init(settings: SettingsStore, onClearHistory: @escaping () -> Void, onRecordingShortcut: @escaping (Bool) -> Void) {
         self.settings = settings
         window = GlassWindow(size: NSSize(width: SettingsView.width, height: SettingsCategory.general.height))
-        window.title = "Clipy Settings"
+        window.title = "\(Edition.name) Settings"
         cat = CatCompanion(host: window, settings: settings)
+        makeContent = { NSView() }
         window.onClose = { [weak self] in self?.close() }
-
-        let hosting = NSHostingView(rootView: SettingsView(
-            settings: settings,
-            onClose: { [weak self] in self?.close() },
-            onSelect: { [weak self] in self?.resize(to: $0.height) },
-            onClearHistory: onClearHistory,
-            onRecordingShortcut: onRecordingShortcut))
-        hosting.sizingOptions = []
-        window.contentView = hosting
+        makeContent = { [weak self] in
+            let hosting = NSHostingView(rootView: SettingsView(
+                settings: settings,
+                onClose: { self?.close() },
+                onSelect: { self?.resize(to: $0.height) },
+                onClearHistory: onClearHistory,
+                onRecordingShortcut: onRecordingShortcut))
+            hosting.sizingOptions = []
+            return hosting
+        }
     }
 
     func show() {
         if !window.isVisible {
+            // A new window each time, so nothing in it runs while it's closed.
+            window.contentView = makeContent()
+            window.setContentSize(NSSize(width: SettingsView.width, height: SettingsCategory.general.height))
             window.center()
             let screen = (window.screen ?? NSScreen.main)?.visibleFrame ?? .zero
             // Leave room for the cat above.
@@ -89,6 +103,7 @@ final class SettingsWindowController {
         settings.catPreview = nil
         cat.hide()
         window.orderOut(nil)
+        window.dropContent()
     }
 
     /// Pages differ in height; the top edge stays put.

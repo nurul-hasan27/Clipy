@@ -1,5 +1,7 @@
 import AppKit
 
+#if !APPSTORE
+
 /// Tracks accessibility (AX) permission status, which is required to send
 /// synthetic ⌘V keystrokes to other applications.
 public enum PermissionManager {
@@ -80,3 +82,23 @@ public enum PermissionManager {
         }
     }
 }
+#elseif PASTE_FOR_YOU
+/// The App Store version may only ask to send ⌘V ("post events"). Unlike full
+/// Accessibility access, macOS allows that in the sandbox, and it lets the app
+/// read nothing. It's listed under Accessibility in System Settings too.
+enum PermissionManager {
+    static func status() -> Bool {
+#if DEBUG
+        if ProcessInfo.processInfo.environment["CLIPS_CANPASTE"] != nil { return true }
+#endif
+        return CGPreflightPostEventAccess()
+    }
+
+    @discardableResult
+    static func promptForAccessibility() -> Bool { CGRequestPostEventAccess() }
+
+    static func openAccessibilitySettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+}
+#endif

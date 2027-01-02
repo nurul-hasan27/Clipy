@@ -14,7 +14,7 @@ enum PanelLayout {
     private static let chrome: CGFloat = headerHeight + headerGap + padding * 2
 
     /// The panel hugs its content: one header row, then the grid or empty state.
-    static func height(itemCount: Int, columns: Int, showsBanner: Bool) -> CGFloat {
+    static func height(itemCount: Int, columns: Int, showsBanner: Bool, extra: CGFloat = 0) -> CGFloat {
         let content: CGFloat
         if itemCount == 0 {
             content = emptyHeight
@@ -22,7 +22,7 @@ enum PanelLayout {
             let rows = CGFloat((itemCount + max(columns, 1) - 1) / max(columns, 1))
             content = min(rows * (ClipboardCardView.height + gridSpacing) - gridSpacing, maxGridHeight)
         }
-        return chrome + content + (showsBanner ? bannerHeight + 10 : 0)
+        return chrome + content + (showsBanner ? bannerHeight + 10 : 0) + extra
     }
 }
 
@@ -33,6 +33,9 @@ struct ClipboardHistoryView: View {
     @ObservedObject var settings: SettingsStore
     /// Live Accessibility-trust state; drives the auto-paste banner.
     @ObservedObject var accessibility: AccessibilityMonitor
+#if APPSTORE
+    @ObservedObject var gate: PanelGate
+#endif
     /// Incremented each time the panel is shown; triggers search focus + thumbnail refresh.
     var showToken: Int
 
@@ -51,10 +54,24 @@ struct ClipboardHistoryView: View {
     private static let tabWidth: CGFloat = 58
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            if !accessibility.isTrusted { accessibilityBanner }
-            content
+        Group {
+#if APPSTORE
+            if gate.card != nil {
+                PanelGateView(gate: gate)
+            } else {
+                VStack(spacing: 0) {
+                    header
+                    PanelBanners(settings: settings, gate: gate)
+                    content
+                }
+            }
+#else
+            VStack(spacing: 0) {
+                header
+                if !accessibility.isTrusted { accessibilityBanner }
+                content
+            }
+#endif
         }
         .padding(PanelLayout.padding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -136,12 +153,13 @@ struct ClipboardHistoryView: View {
         .frame(width: Self.tabWidth * CGFloat(Self.tabs.count), height: 30)
     }
 
+#if !APPSTORE
     /// Persistent, actionable guidance while auto-paste is unavailable.
     /// Never shown once Accessibility is granted.
     private var accessibilityBanner: some View {
         HStack(spacing: 12) {
             Glyph(art: .shield)
-            Text("Allow Accessibility so Clipy can paste for you.")
+            Text("Allow Accessibility so \(Edition.name) can paste for you.")
                 .font(.system(size: 14))
             Spacer(minLength: 8)
             Button("Grant Access") { PermissionManager.openAccessibilitySettings() }
@@ -153,6 +171,8 @@ struct ClipboardHistoryView: View {
         .background(TileBackground(radius: PanelLayout.bannerHeight / 2))
         .padding(.bottom, 10)
     }
+
+#endif
 
     // MARK: Content
 
@@ -183,6 +203,7 @@ struct ClipboardHistoryView: View {
                             look: look(of: item),
                             onClick: { viewModel.paste(item: item) },
                             onCopyAgain: { viewModel.copy(item: item) },
+                            onCopyText: { viewModel.copyText(of: item) },
                             onPin: { viewModel.togglePin(item: item) },
                             onDelete: { viewModel.delete(item: item) },
                             onHover: { inside in

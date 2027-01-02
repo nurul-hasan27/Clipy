@@ -37,6 +37,8 @@ final class SettingsStore: ObservableObject {
     @Published var launchAtLogin: Bool { didSet { syncLaunchAtLogin() } }
     @Published var historyLimit: Int { didSet { defaults.set(historyLimit, forKey: "historyLimit") } }
     @Published var appearance: Appearance { didSet { applyAppearance(); defaults.set(appearance.rawValue, forKey: "appearance") } }
+    /// Finds the words in pictures, for search (App Store version).
+    @Published var readsPictures: Bool { didSet { defaults.set(readsPictures, forKey: "readsPictures") } }
     @Published var monitoringEnabled: Bool { didSet { defaults.set(monitoringEnabled, forKey: "monitoringEnabled") } }
     @Published var retentionDays: Int? { didSet { defaults.set(retentionDays ?? 0, forKey: "retentionDays") } }
     @Published var excludedApps: [String] { didSet { defaults.set(excludedApps, forKey: "excludedApps") } }
@@ -45,6 +47,10 @@ final class SettingsStore: ObservableObject {
             defaults.set(data, forKey: "hotkey")
         }
     } }
+    /// Private mode: nothing is saved until then. `distantFuture` means until it's turned off.
+    @Published var privateUntil: Date? { didSet { defaults.set(privateUntil, forKey: "privateUntil") } }
+    var isPrivate: Bool { privateUntil.map { $0 > Date() } ?? false }
+
     /// Whether the setup guide was finished in this install of the app. Putting
     /// a new copy in Applications makes it false again.
     @Published var hasCompletedWelcome: Bool { didSet {
@@ -111,13 +117,15 @@ final class SettingsStore: ObservableObject {
         self.hotkey = decodedHotkey ?? .default
         let storedLaunch = defaults.object(forKey: "launchAtLogin") as? Bool
         self.hadStoredLaunchPreference = (storedLaunch != nil)
-        self.launchAtLogin = storedLaunch ?? true // default ON for new users
+        self.launchAtLogin = storedLaunch ?? !Edition.isAppStore // the App Store wants people asked first
         self.historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 250
         self.appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
+        self.readsPictures = defaults.object(forKey: "readsPictures") as? Bool ?? true
         self.monitoringEnabled = defaults.object(forKey: "monitoringEnabled") as? Bool ?? true
         let retention = defaults.object(forKey: "retentionDays") as? Int ?? 0
         self.retentionDays = retention == 0 ? nil : retention
-        self.excludedApps = defaults.stringArray(forKey: "excludedApps") ?? []
+        self.privateUntil = (defaults.object(forKey: "privateUntil") as? Date).flatMap { $0 > Date() ? $0 : nil }
+        self.excludedApps = defaults.stringArray(forKey: "excludedApps") ?? (Edition.isAppStore ? ["com.apple.Passwords"] : [])
         self.hasCompletedWelcome = Self.guideFinished(defaults, installDate: installDate)
         self.showCat = defaults.object(forKey: "showCat") as? Bool ?? true
         self.catCoat = CatCoatChoice(rawValue: defaults.string(forKey: "catCoat") ?? "") ?? .auto
@@ -134,7 +142,7 @@ final class SettingsStore: ObservableObject {
     /// adopted preference. Users with an existing preference are untouched —
     /// their registration is already whatever they chose.
     func applyInitialLaunchAtLogin() {
-        guard !hadStoredLaunchPreference else { return }
+        guard !Edition.isAppStore, !hadStoredLaunchPreference else { return }
         defaults.set(launchAtLogin, forKey: "launchAtLogin")
         syncLaunchAtLogin()
     }

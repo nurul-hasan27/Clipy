@@ -13,14 +13,14 @@ enum ClipboardWriter {
     static let legacyURLType = "Apple URL pasteboard type"
 
     @discardableResult
-    static func write(_ payload: PasteboardPayload, to pasteboard: NSPasteboard = .general) -> Bool {
+    static func write(_ payload: PasteboardPayload, to pasteboard: NSPasteboard = .clips) -> Bool {
         pasteboard.clearContents()
         return writeWithoutClearing(payload, to: pasteboard)
     }
 
     /// Writes without clearing first — used when the caller already started a session.
     @discardableResult
-    static func writeWithoutClearing(_ payload: PasteboardPayload, to pasteboard: NSPasteboard = .general) -> Bool {
+    static func writeWithoutClearing(_ payload: PasteboardPayload, to pasteboard: NSPasteboard = .clips) -> Bool {
         var wroteAny = false
 
         if !payload.fileUrls.isEmpty {

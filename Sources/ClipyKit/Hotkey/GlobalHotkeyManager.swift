@@ -50,6 +50,7 @@ final class GlobalHotkeyManager {
     static let screenshotCapture = Shortcut(keyCode: UInt32(kVK_ANSI_3),
                                             modifiers: UInt32(cmdKey | shiftKey))
 
+#if !APPSTORE
     // MARK: Screenshot takeover (CGEventTap)
 
     /// ⌘⇧3 must be CONSUMED so Apple's native capture-every-display flow does
@@ -162,6 +163,7 @@ final class GlobalHotkeyManager {
     func unregisterScreenshotShortcut() {
         disableScreenshotInterception()
     }
+#endif
 
     // MARK: Registration
 

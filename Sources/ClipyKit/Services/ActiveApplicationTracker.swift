@@ -49,6 +49,10 @@ final class ActiveApplicationTracker {
 
     /// The app to paste into: current frontmost if external, else last remembered.
     func pasteTarget() -> (pid: pid_t, bundleID: String?, name: String?)? {
+#if DEBUG && APPSTORE
+        // Testing: pastes into this app, whatever is in front.
+        if let pid = ProcessInfo.processInfo.environment["CLIPS_TARGET"].flatMap(pid_t.init) { return (pid, nil, nil) }
+#endif
         let frontmost = NSWorkspace.shared.frontmostApplication
         if let current = frontmost, !isOwnApp(current), !current.isTerminated {
             return (current.processIdentifier, current.bundleIdentifier, current.localizedName)

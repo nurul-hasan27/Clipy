@@ -193,8 +193,15 @@ final class CaptureService {
 
     /// Opens the managed folder in Finder (the menu-bar "Screenshots" action).
     func openCapturesFolder() {
+#if APPSTORE
+        let folder = ScreenshotFolder.shared
+        ScreenshotFolder.makePicturesFolder()
+        guard let url = folder.keep ?? folder.url ?? ScreenshotFolder.pictures else { return }
+        NSWorkspace.shared.open(url)
+#else
         guard let dir = ensureManagedFolder() else { return }
         NSWorkspace.shared.open(dir)
+#endif
     }
 
     // MARK: Watching
@@ -202,7 +209,7 @@ final class CaptureService {
     func start() {
         stop()
         startedAt = Date()
-        watchedDirectories = Self.watchedDirectories()
+        watchedDirectories = locations()
         for dir in watchedDirectories {
             guard FileManager.default.fileExists(atPath: dir.path) else { continue }
             let fd = open(dir.path, O_EVTONLY)
@@ -237,12 +244,20 @@ final class CaptureService {
     /// Re-evaluates watched locations (e.g. after wake from sleep, when the
     /// user changed ⌘⇧5 Save-to, or when `~/Screen Recordings` appeared).
     func rescan() {
-        let desired = Self.watchedDirectories()
+        let desired = locations()
         if desired != watchedDirectories {
             start()
             return
         }
         scanWatchedDirectories()
+    }
+
+    private func locations() -> [URL] {
+#if APPSTORE
+        return ScreenshotFolder.shared.watched
+#else
+        return Self.watchedDirectories()
+#endif
     }
 
     /// The directories native captures can appear in: the configured
@@ -282,7 +297,9 @@ final class CaptureService {
     /// settle logic. Cheap (one directory listing per folder), driven by
     /// vnode events plus a short-lived timer only while candidates pend.
     func scanWatchedDirectories(now: Date = Date()) {
-        let designated = Self.designatedLocations()
+        // A folder the user picked may hold anything, so there only the names
+        // macOS gives its captures count.
+        let designated = Edition.isAppStore ? [] : Self.designatedLocations()
         for dir in watchedDirectories {
             let contents = (try? FileManager.default.contentsOfDirectory(
                 at: dir,
@@ -432,6 +449,7 @@ final class CaptureService {
         url.standardizedFileURL.path.hasPrefix(managedFolderURL().standardizedFileURL.path + "/")
     }
 
+#if !APPSTORE
     // MARK: Focused-display capture (⌘⇧3)
 
     /// Captures ONLY the display in use (see `FocusedDisplayResolver`) and
@@ -526,6 +544,7 @@ final class CaptureService {
                           userInfo: [NSLocalizedDescriptionKey: "screencapture exited non-zero"])
         }
     }
+#endif
 
     // MARK: Ownership
 
@@ -535,6 +554,25 @@ final class CaptureService {
         let kind = ClipboardContentType.isMovieName(source.lastPathComponent)
             ? CaptureKind.screenRecording : .screenshot
 
+#if APPSTORE
+        ignoredPaths.insert(source.path)
+        guard (try? source.checkResourceIsReachable()) == true else { return }
+        var file = source
+        if let keep = ScreenshotFolder.shared.keep, keep.standardizedFileURL != source.deletingLastPathComponent().standardizedFileURL {
+            if keep == ScreenshotFolder.pictures { ScreenshotFolder.makePicturesFolder() }
+            let dest = Self.uniqueDestination(for: source.lastPathComponent, in: keep)
+            ignoredPaths.insert(dest.path) // that folder may be watched too
+            do {
+                try FileManager.default.moveItem(at: source, to: dest)
+                file = dest
+            } catch {
+                // Folder gone or full: the screenshot stays where macOS saved it.
+                AppLogger.capture.error("Capture move failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        AppLogger.capture.info("Capture added kind=\(kind.rawValue, privacy: .public) moved=\(file != source, privacy: .public)")
+        await ingest(CapturedMedia(url: file, kind: kind))
+#else
         guard let destDir = ensureManagedFolder() else {
             // Folder temporarily unavailable — leave the file where it is and
             // retry on the next scan instead of losing the user's capture.
@@ -560,6 +598,7 @@ final class CaptureService {
         AppLogger.capture.info("Capture adopted kind=\(kind.rawValue, privacy: .public) name=\(dest.lastPathComponent, privacy: .public)")
 
         await ingest(CapturedMedia(url: dest, kind: kind))
+#endif
     }
 
     /// Builds the clipboard file reference + history item for an adopted

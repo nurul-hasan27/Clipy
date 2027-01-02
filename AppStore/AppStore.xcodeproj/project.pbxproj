@@ -1,0 +1,53 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		C11B0000000000000000004C = {isa = XCConfigurationList; buildConfigurations = (C11B0000000000000000004D, C11B0000000000000000004E, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		C11B0000000000000000004E = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = AppStoreTests; PRODUCT_BUNDLE_IDENTIFIER = com.nurulhasan.clipurr.tests; GENERATE_INFOPLIST_FILE = YES; CODE_SIGN_STYLE = Automatic; BUNDLE_LOADER = "$(TEST_HOST)"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/$(APP_NAME).app/Contents/MacOS/$(APP_NAME)"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks"; }; name = Release; };
+		C11B0000000000000000004D = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = AppStoreTests; PRODUCT_BUNDLE_IDENTIFIER = com.nurulhasan.clipurr.tests; GENERATE_INFOPLIST_FILE = YES; CODE_SIGN_STYLE = Automatic; BUNDLE_LOADER = "$(TEST_HOST)"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/$(APP_NAME).app/Contents/MacOS/$(APP_NAME)"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks"; }; name = Debug; };
+		C11B00000000000000000049 = {isa = PBXNativeTarget; buildConfigurationList = C11B0000000000000000004C; buildPhases = (C11B0000000000000000004A, C11B0000000000000000004B, ); buildRules = (); dependencies = (C11B0000000000000000004F, ); name = AppStoreTests; productName = AppStoreTests; productReference = C11B00000000000000000048; productType = "com.apple.product-type.bundle.unit-test"; };
+		C11B0000000000000000004F = {isa = PBXTargetDependency; target = C11B00000000000000000014; targetProxy = C11B00000000000000000050; };
+		C11B00000000000000000050 = {isa = PBXContainerItemProxy; containerPortal = C11B00000000000000000016; proxyType = 1; remoteGlobalIDString = C11B00000000000000000014; remoteInfo = AppStore; };
+		C11B0000000000000000004B = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (C11B00000000000000000045, ); runOnlyForDeploymentPostprocessing = 0; };
+		C11B0000000000000000004A = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (C11B00000000000000000047, ); runOnlyForDeploymentPostprocessing = 0; };
+		C11B00000000000000000048 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppStoreTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C11B00000000000000000047 = {isa = PBXBuildFile; fileRef = C11B00000000000000000046; };
+		C11B00000000000000000046 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StoreTests.swift"; path = "Tests/StoreTests.swift"; sourceTree = "<group>"; };
+		C11B00000000000000000045 = {isa = PBXBuildFile; fileRef = C11B00000000000000000042; };
+		C11B00000000000000000044 = {isa = PBXBuildFile; fileRef = C11B00000000000000000041; };
+		C11B00000000000000000043 = {isa = PBXBuildFile; fileRef = C11B00000000000000000040; };
+		C11B00000000000000000042 = {isa = PBXFileReference; lastKnownFileType = text.json; path = "Clipurr.storekit"; sourceTree = "<group>"; };
+		C11B00000000000000000041 = {isa = PBXFileReference; lastKnownFileType = image.png; name = "Seven.png"; path = "Art/Seven.png"; sourceTree = "<group>"; };
+		C11B00000000000000000040 = {isa = PBXFileReference; lastKnownFileType = image.png; name = "Wordmark.png"; path = "Art/Wordmark.png"; sourceTree = "<group>"; };
+		C11B00000000000000000002 = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = "AppIcon.icon"; path = "../Resources/AppIcon.icon"; sourceTree = "<group>"; };
+		C11B00000000000000000003 = {isa = PBXFileReference; lastKnownFileType = image.png; name = "LogoLight.png"; path = "../Resources/LogoLight.png"; sourceTree = "<group>"; };
+		C11B00000000000000000004 = {isa = PBXFileReference; lastKnownFileType = image.png; name = "LogoDark.png"; path = "../Resources/LogoDark.png"; sourceTree = "<group>"; };
+		C11B00000000000000000005 = {isa = PBXFileReference; lastKnownFileType = text.xml; name = "PrivacyInfo.xcprivacy"; path = "PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
+		C11B00000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "main.swift"; path = "main.swift"; sourceTree = "<group>"; };
+		C11B00000000000000000001 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Config.xcconfig"; path = "Config.xcconfig"; sourceTree = "<group>"; };
+		C11B00000000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "Info.plist"; sourceTree = "<group>"; };
+		C11B00000000000000000008 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = "AppStore.entitlements"; path = "AppStore.entitlements"; sourceTree = "<group>"; };
+		C11B00000000000000000009 = {isa = PBXBuildFile; fileRef = C11B00000000000000000002; };
+		C11B0000000000000000000A = {isa = PBXBuildFile; fileRef = C11B00000000000000000003; };
+		C11B0000000000000000000B = {isa = PBXBuildFile; fileRef = C11B00000000000000000004; };
+		C11B0000000000000000000C = {isa = PBXBuildFile; fileRef = C11B00000000000000000005; };
+		C11B0000000000000000000D = {isa = PBXBuildFile; fileRef = C11B00000000000000000006; };
+		C11B0000000000000000000E = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C11B0000000000000000000F = {isa = PBXFileSystemSynchronizedRootGroup; name = ClipyKit; path = ../Sources/ClipyKit; sourceTree = "<group>"; };
+		C11B00000000000000000010 = {isa = PBXGroup; children = (C11B0000000000000000000E, C11B00000000000000000048, ); name = Products; sourceTree = "<group>"; };
+		C11B00000000000000000011 = {isa = PBXGroup; children = (C11B0000000000000000000F, C11B00000000000000000006, C11B00000000000000000001, C11B00000000000000000007, C11B00000000000000000008, C11B00000000000000000002, C11B00000000000000000003, C11B00000000000000000004, C11B00000000000000000005, C11B00000000000000000040, C11B00000000000000000041, C11B00000000000000000042, C11B00000000000000000046, C11B00000000000000000010, ); sourceTree = "<group>"; };
+		C11B00000000000000000012 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (C11B0000000000000000000D, ); runOnlyForDeploymentPostprocessing = 0; };
+		C11B00000000000000000013 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (C11B00000000000000000009, C11B0000000000000000000A, C11B0000000000000000000B, C11B0000000000000000000C, C11B00000000000000000043, C11B00000000000000000044, ); runOnlyForDeploymentPostprocessing = 0; };
+		C11B00000000000000000014 = {isa = PBXNativeTarget; buildConfigurationList = C11B00000000000000000015; buildPhases = (C11B00000000000000000012, C11B00000000000000000013, ); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (C11B0000000000000000000F, ); name = AppStore; productName = AppStore; productReference = C11B0000000000000000000E; productType = "com.apple.product-type.application"; };
+		C11B00000000000000000016 = {isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2700; }; buildConfigurationList = C11B00000000000000000017; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = C11B00000000000000000011; productRefGroup = C11B00000000000000000010; projectDirPath = ""; projectRoot = ""; targets = (C11B00000000000000000014, C11B00000000000000000049, ); };
+		C11B00000000000000000018 = {isa = XCBuildConfiguration; baseConfigurationReference = C11B00000000000000000001; buildSettings = { CLANG_ENABLE_MODULES = YES; SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 13.0; SWIFT_VERSION = 5.0; ENABLE_USER_SCRIPT_SANDBOXING = YES; ONLY_ACTIVE_ARCH = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ENABLE_TESTABILITY = YES; DEBUG_INFORMATION_FORMAT = dwarf; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "APPSTORE DEBUG $(PASTE_IN_APPS)"; }; name = Debug; };
+		C11B00000000000000000019 = {isa = XCBuildConfiguration; baseConfigurationReference = C11B00000000000000000001; buildSettings = { CLANG_ENABLE_MODULES = YES; SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 13.0; SWIFT_VERSION = 5.0; ENABLE_USER_SCRIPT_SANDBOXING = YES; SWIFT_COMPILATION_MODE = wholemodule; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "APPSTORE $(PASTE_IN_APPS)"; }; name = Release; };
+		C11B0000000000000000001A = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "$(APP_NAME)"; PRODUCT_MODULE_NAME = ClipsApp; INFOPLIST_FILE = Info.plist; CODE_SIGN_ENTITLEMENTS = AppStore.entitlements; CODE_SIGN_STYLE = Automatic; ENABLE_HARDENED_RUNTIME = YES; ENABLE_APP_SANDBOX = YES; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; COMBINE_HIDPI_IMAGES = YES; LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks"; }; name = Debug; };
+		C11B0000000000000000001B = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "$(APP_NAME)"; PRODUCT_MODULE_NAME = ClipsApp; INFOPLIST_FILE = Info.plist; CODE_SIGN_ENTITLEMENTS = AppStore.entitlements; CODE_SIGN_STYLE = Automatic; ENABLE_HARDENED_RUNTIME = YES; ENABLE_APP_SANDBOX = YES; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; COMBINE_HIDPI_IMAGES = YES; LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks"; }; name = Release; };
+		C11B00000000000000000017 = {isa = XCConfigurationList; buildConfigurations = (C11B00000000000000000018, C11B00000000000000000019, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		C11B00000000000000000015 = {isa = XCConfigurationList; buildConfigurations = (C11B0000000000000000001A, C11B0000000000000000001B, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+	};
+	rootObject = C11B00000000000000000016;
+}

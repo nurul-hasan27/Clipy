@@ -20,6 +20,8 @@ actor DiskStore {
         var version: Int
         var fileUrls: [URL]
         var entries: [StoredEntry]
+        /// App Store version only: keeps each file readable after a restart.
+        var bookmarks: [Data?]?
     }
 
     struct StoredEntry: Codable {
@@ -119,6 +121,9 @@ actor DiskStore {
         }
 
         var stored = StoredPayloadFile(version: 1, fileUrls: payload.fileUrls, entries: [])
+#if APPSTORE
+        if !payload.fileUrls.isEmpty { stored.bookmarks = payload.fileUrls.map { SandboxFiles.bookmark($0) } }
+#endif
         for (i, entry) in payload.entries.enumerated() {
             if entry.data.count <= 64 * 1_024 {
                 stored.entries.append(.init(type: entry.type, file: nil, inline: entry.data))
@@ -150,7 +155,17 @@ actor DiskStore {
                 }
             }
         }
-        return PasteboardPayload(fileUrls: stored.fileUrls, entries: entries)
+        var urls = stored.fileUrls
+#if APPSTORE
+        if let bookmarks = stored.bookmarks, bookmarks.count == urls.count {
+            urls = zip(urls, bookmarks).map { url, bookmark in
+                // Same place: keep the address as it was copied. Moved: follow it.
+                guard let found = bookmark.flatMap(SandboxFiles.open), found.path != url.path else { return url }
+                return found
+            }
+        }
+#endif
+        return PasteboardPayload(fileUrls: urls, entries: entries)
     }
 
     func deletePayload(for item: ClipboardItem) {

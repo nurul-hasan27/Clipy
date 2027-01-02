@@ -17,8 +17,12 @@ final class AccessibilityMonitor: ObservableObject {
     static let trustChangedNotification = Notification.Name("com.apple.accessibility.api")
 
     init() {
+#if APPSTORE
+        isTrusted = true // nothing to ask for
+#else
         isTrusted = PermissionManager.status()
         startObserving()
+#endif
     }
 
     deinit {
@@ -28,11 +32,13 @@ final class AccessibilityMonitor: ObservableObject {
     }
 
     func refresh() {
+#if !APPSTORE
         let trusted = PermissionManager.status()
         if trusted != isTrusted {
             AppLogger.ui.info("Accessibility trusted: \(trusted, privacy: .public)")
         }
         isTrusted = trusted
+#endif
     }
 
     private func startObserving() {

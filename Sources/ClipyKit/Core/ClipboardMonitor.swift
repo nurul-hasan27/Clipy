@@ -31,13 +31,13 @@ final class ClipboardMonitor {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         return (app.bundleIdentifier ?? "unknown", app.localizedName ?? "Unknown")
     }) {
-        self.lastChangeCount = NSPasteboard.general.changeCount
+        self.lastChangeCount = NSPasteboard.clips.changeCount
         self.frontmostProvider = frontmostProvider
     }
 
     func start() {
         guard timer == nil else { return }
-        lastChangeCount = NSPasteboard.general.changeCount
+        lastChangeCount = NSPasteboard.clips.changeCount
         let t = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.checkPasteboard()
@@ -58,7 +58,7 @@ final class ClipboardMonitor {
         isPaused = paused
         if !paused {
             // Re-sync so we don't capture everything that happened while paused.
-            lastChangeCount = NSPasteboard.general.changeCount
+            lastChangeCount = NSPasteboard.clips.changeCount
         }
     }
 
@@ -66,13 +66,13 @@ final class ClipboardMonitor {
     /// `ClipboardWriter.write` starts with `clearContents`, which bumps the
     /// changeCount exactly once — that resulting count is what we expect to see.
     func suppressNextChange() {
-        suppressedChangeCounts.insert(NSPasteboard.general.changeCount + 1)
+        suppressedChangeCounts.insert(NSPasteboard.clips.changeCount + 1)
     }
 
     /// Immediately checks for changes (also used on wake from sleep).
     func checkPasteboard(force: Bool = false) {
         guard !isPaused else { return }
-        let pasteboard = NSPasteboard.general
+        let pasteboard = NSPasteboard.clips
         let count = pasteboard.changeCount
         guard count != lastChangeCount || force else { return }
         lastChangeCount = count
@@ -90,6 +90,10 @@ final class ClipboardMonitor {
         Task.detached(priority: .userInitiated) { [weak self] in
             if let source, excluded.contains(source.bundleID) {
                 AppLogger.clipboard.info("Capture skipped: source app excluded")
+                return
+            }
+            if Edition.isAppStore, !NSPasteboard.privateTypes.isDisjoint(with: pasteboard.types ?? []) {
+                AppLogger.clipboard.info("Capture skipped: marked private by its app")
                 return
             }
             guard let result = ClipboardCapture.capture(from: pasteboard) else {

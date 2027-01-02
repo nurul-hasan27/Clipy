@@ -11,7 +11,7 @@ final class ClipboardPanel: NSPanel {
 final class ClipboardPanelController {
 
     private let panel: ClipboardPanel
-    private let viewModel: ClipboardPanelViewModel
+    let viewModel: ClipboardPanelViewModel
     private let settings: SettingsStore
     private let cat: CatCompanion
     private let shadow: SoftShadow
@@ -27,7 +27,15 @@ final class ClipboardPanelController {
     private let accessibilityMonitor = AccessibilityMonitor()
     private var resignObserver: NSObjectProtocol?
     private var workspaceObserver: NSObjectProtocol?
-    private var isAnimating = false
+    private enum Phase { case hidden, showing, shown, hiding }
+    private var phase = Phase.hidden
+    /// Tells an animation that ends late that another one has taken over.
+    private var turn = 0
+    /// Where a resize that is still running will end.
+    private var resizingTo: NSRect?
+#if APPSTORE
+    let gate = PanelGate()
+#endif
 
     var isVisible: Bool { panel.isVisible }
 
@@ -50,21 +58,17 @@ final class ClipboardPanelController {
         panel.isReleasedWhenClosed = false
         panel.appearance = nil
 
-        let hostingView = NSHostingView(rootView: ClipboardHistoryView(
-            viewModel: viewModel,
-            store: store,
-            settings: settings,
-            accessibility: accessibilityMonitor,
-            showToken: 0
-        ))
-        hostingView.autoresizingMask = [.width, .height]
-        hostingView.sizingOptions = []
-        panel.contentView = hostingView
         cat = CatCompanion(host: panel, settings: settings)
         shadow = SoftShadow(host: panel, radius: PanelLayout.corner)
 
+        let hostingView = NSHostingView(rootView: content(store: store))
+        hostingView.autoresizingMask = [.width, .height]
+        hostingView.sizingOptions = []
+        panel.contentView = hostingView
+
         viewModel.onPaste = { [weak self] in
-            self?.hide()
+            // Gone at once, so the app behind has the keyboard back before ⌘V.
+            self?.hide(animated: false)
         }
         viewModel.onDismiss = { [weak self] in
             self?.hide()
@@ -73,7 +77,50 @@ final class ClipboardPanelController {
         installObservers()
     }
 
+    private func content(store: ClipboardStore) -> ClipboardHistoryView {
+#if APPSTORE
+        ClipboardHistoryView(viewModel: viewModel, store: store, settings: settings,
+                             accessibility: accessibilityMonitor, gate: gate, showToken: showToken)
+#else
+        ClipboardHistoryView(viewModel: viewModel, store: store, settings: settings,
+                             accessibility: accessibilityMonitor, showToken: showToken)
+#endif
+    }
+
+#if APPSTORE
+    private var gateObserver: AnyCancellable?
+
+    /// The card in front of the clips, and the rows above them, change the
+    /// panel's height and the cat's mood.
+    private func observeGate() {
+        gate.window = { [weak self] in self?.panel }
+        PanelGate.showOffer = { [weak self] in
+            self?.gate.offersNext = true
+            self?.show()
+        }
+        gate.onReturn = { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.panel.makeKey()
+        }
+        gateObserver = Publishers.MergeMany(
+            gate.$card.map { _ in () }.eraseToAnyPublisher(),
+            settings.$privateUntil.map { _ in () }.eraseToAnyPublisher(),
+            Shop.shared.$access.map { _ in () }.eraseToAnyPublisher()
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.gate.update()
+            self.settings.catPreview = self.gate.pose
+            self.fitToContent(animated: true)
+        }
+    }
+#endif
+
     private func installObservers() {
+#if APPSTORE
+        observeGate()
+#endif
         // Hide when the panel loses key status (user clicked another app / cmd-tab).
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification,
@@ -96,31 +143,35 @@ final class ClipboardPanelController {
     // MARK: Show / hide
 
     func toggle() {
-        if panel.isVisible {
-            hide()
-        } else {
-            show()
+        switch phase {
+        case .showing, .shown: hide()
+        case .hiding, .hidden: show()
         }
     }
 
     func show() {
-        guard !isAnimating else { return }
-        isAnimating = true
+        guard phase == .hidden || phase == .hiding else { return }
+#if APPSTORE
+        // Until the App Store answers, nobody knows whether the clips may be shown.
+        guard Shop.shared.access != .checking else { return }
+#endif
+        if phase == .hiding { finishHiding() }
+        phase = .showing
+        turn += 1
+        let turn = turn
         showToken += 1
 
         // Reset query/filters/selection BEFORE sizing so the panel height
         // reflects the unfiltered list, not the stale state from last time.
         viewModel.prepareForShowing()
+#if APPSTORE
+        gate.panelOpens()
+        settings.catPreview = gate.pose
+#endif
 
         let hosting = panel.contentView as? NSHostingView<ClipboardHistoryView>
         if let hosting {
-            hosting.rootView = ClipboardHistoryView(
-                viewModel: viewModel,
-                store: hosting.rootView.store,
-                settings: settings,
-                accessibility: accessibilityMonitor,
-                showToken: showToken
-            )
+            hosting.rootView = content(store: hosting.rootView.store)
         }
 
         accessibilityMonitor.refresh()
@@ -139,6 +190,10 @@ final class ClipboardPanelController {
         // presentation? (Scheduling, not a delay — runs once on the main queue.)
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+#if APPSTORE
+            // No focus ring on a card's button until the user presses Tab.
+            if self.gate.card != nil { self.panel.makeFirstResponder(nil) }
+#endif
             let content = self.panel.contentView
             AppLogger.ui.info("Popup geometry afterShow frame=\(self.panel.frame.debugDescription, privacy: .public) contentBounds=\(content?.bounds.debugDescription ?? "nil", privacy: .public) isKey=\(self.panel.isKeyWindow, privacy: .public)")
         }
@@ -152,8 +207,14 @@ final class ClipboardPanelController {
             shadow.fade(to: 1)
         }, completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                self?.isAnimating = false
-                self?.fitToContent() // anything that changed mid-animation
+                guard let self, self.turn == turn else { return }
+                self.phase = .shown
+                self.shadow.fit()
+                self.cat.fit()
+                self.fitToContent() // anything that changed mid-animation
+#if APPSTORE
+                self.gate.askToUnlock()
+#endif
             }
         })
 
@@ -161,10 +222,18 @@ final class ClipboardPanelController {
         AppLogger.ui.info("Clipboard panel shown")
     }
 
-    func hide() {
-        guard panel.isVisible else { return }
+    func hide(animated: Bool = true) {
+        guard phase == .showing || phase == .shown else { return }
+#if APPSTORE
+        // The purchase and Touch ID dialogs take the focus for a moment.
+        guard !gate.isWaitingForMac else { return }
+#endif
         removeKeyMonitor()
-        isAnimating = true
+        phase = .hiding
+        turn += 1
+        let turn = turn
+        AppLogger.ui.info("Clipboard panel hidden")
+        guard animated else { return finishHiding() }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.10
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
@@ -173,22 +242,38 @@ final class ClipboardPanelController {
             shadow.fade(to: 0)
         }, completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.cat.hide()
-                self.shadow.hide()
-                self.panel.orderOut(nil)
-                self.panel.alphaValue = 1
-                self.isAnimating = false
+                guard let self, self.turn == turn else { return }
+                self.finishHiding()
             }
         })
-        AppLogger.ui.info("Clipboard panel hidden")
     }
+
+    private func finishHiding() {
+        phase = .hidden
+        resizingTo = nil
+        panel.orderOut(nil) // takes the shadow and the cat with it, in one go
+        cat.hide()
+        shadow.hide()
+#if APPSTORE
+        gate.panelClosed()
+        settings.catPreview = nil
+#endif
+    }
+
+    /// Whether the shadow and the cat sit exactly where they belong.
+    var isAligned: Bool { shadow.isInPlace && (!settings.showCat || cat.isInPlace) }
 
     // MARK: Positioning (multi-monitor aware)
 
     private var contentHeight: CGFloat {
-        PanelLayout.height(itemCount: viewModel.visibleItems.count, columns: viewModel.columns,
-                           showsBanner: !accessibilityMonitor.isTrusted)
+#if APPSTORE
+        if gate.card != nil { return PanelGate.height }
+        return PanelLayout.height(itemCount: viewModel.visibleItems.count, columns: viewModel.columns, showsBanner: false,
+                                  extra: CGFloat(PanelBanners.count(settings)) * (PanelGate.bannerHeight + PanelGate.bannerGap))
+#else
+        return PanelLayout.height(itemCount: viewModel.visibleItems.count, columns: viewModel.columns,
+                                  showsBanner: !accessibilityMonitor.isTrusted)
+#endif
     }
 
     /// Sizing + placement. The screen is chosen by pointer location (never
@@ -214,9 +299,9 @@ final class ClipboardPanelController {
 
     /// Resizes the visible panel to its content, keeping the top edge (and the
     /// cat sitting on it) where it is.
-    private func fitToContent() {
-        guard panel.isVisible, !isAnimating else { return }
-        let current = panel.frame
+    private func fitToContent(animated: Bool = false) {
+        guard phase == .shown else { return }
+        let current = resizingTo ?? panel.frame
         let bottom = (panel.screen ?? NSScreen.main)?.visibleFrame.minY ?? 0
         let height = contentHeight
         var top = current.maxY
@@ -228,8 +313,23 @@ final class ClipboardPanelController {
         let fitted = min(height, top - bottom - PanelPositioning.defaultScreenMargin)
         let frame = NSRect(x: current.minX, y: top - fitted, width: current.width, height: fitted)
         guard frame != current else { return }
-        panel.setFrame(frame, display: true)
-        cat.show()
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            resizingTo = nil
+            panel.setFrame(frame, display: true)
+            return
+        }
+        resizingTo = frame
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.24
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            panel.animator().setFrame(frame, display: true)
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.resizingTo == frame else { return }
+                self.resizingTo = nil
+                self.fitToContent() // settles on the exact size
+            }
+        })
     }
 
     // MARK: Keyboard handling
@@ -274,6 +374,18 @@ final class ClipboardPanelController {
             viewModel.onOpenSettings?()
             return nil
         }
+
+#if APPSTORE
+        // Behind the card, the clips take no keys.
+        if gate.card != nil {
+            switch Int(event.keyCode) {
+            case 53: hide()
+            case 36, 76: gate.pressReturn()
+            default: return event
+            }
+            return nil
+        }
+#endif
 
         let searchIsFocused = isSearchFieldFocused()
         let action = PanelKeyboardRouter.action(
@@ -333,6 +445,17 @@ final class ClipboardPanelController {
         // delegate-based check is unreliable here.
         panel.firstResponder is NSTextView
     }
+
+#if DEBUG
+    /// Sends Return through the app's own event queue.
+    func pressReturnForTest() {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: panel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                            isARepeat: false, keyCode: 36) { NSApp.postEvent(event, atStart: false) }
+        }
+    }
+#endif
 
     // MARK: Diagnostics (CLIPY_DIAG=1 only)
 

@@ -61,6 +61,7 @@ struct ClipboardCardView: View {
     let look: ClipLook
     let onClick: () -> Void
     let onCopyAgain: () -> Void
+    let onCopyText: () -> Void
     let onPin: () -> Void
     let onDelete: () -> Void
     let onHover: (Bool) -> Void
@@ -112,6 +113,7 @@ struct ClipboardCardView: View {
         .onTapGesture(perform: onClick)
         .contextMenu {
             Button("Copy Again", action: onCopyAgain)
+            if hasWords { Button("Copy Text from Picture", action: onCopyText) }
             Button(item.isPinned ? "Unpin" : "Pin", action: onPin)
             Divider()
             Button("Delete", role: .destructive, action: onDelete)
@@ -119,10 +121,11 @@ struct ClipboardCardView: View {
         .help(details)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint("Pastes into the active application")
+        .accessibilityHint(Edition.pastes ? "Pastes into the active application" : "Copies it, ready to paste")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default, onClick)
         .accessibilityAction(named: "Copy again", onCopyAgain)
+        .accessibilityActions { if hasWords { Button("Copy text from picture", action: onCopyText) } }
         .accessibilityAction(named: item.isPinned ? "Unpin" : "Pin", onPin)
         .accessibilityAction(named: "Delete", onDelete)
     }
@@ -157,7 +160,7 @@ struct ClipboardCardView: View {
                 .padding(.leading, 1)
                 .opacity(isHovered || isSelected ? 0 : 1)
             HStack(spacing: 0) {
-                Button("Paste", action: onClick)
+                Button(Edition.pastes ? "Paste" : "Copy", action: onClick)
                     .buttonStyle(PasteButtonStyle(onPicture: picture != nil || color != nil))
                     .shown(isActive)
                     .padding(.trailing, 7)
@@ -165,8 +168,14 @@ struct ClipboardCardView: View {
                     Text("press").font(.system(size: 11)).fixedSize()
                     Glyph(art: .returnKey, size: 9)
                 }
-                .opacity(isSelected ? 0.82 : 0)
+                .opacity(isSelected && !hasWords ? 0.82 : 0)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if hasWords {
+                    Button(action: onCopyText) { Glyph(art: .words, size: 14) }
+                        .buttonStyle(MiniButtonStyle())
+                        .shown(isActive)
+                        .help("Copy the words in this picture")
+                }
                 Button(action: onPin) { Glyph(art: item.isPinned ? .pinned : .pin, size: 13) }
                     .buttonStyle(MiniButtonStyle(isLit: item.isPinned))
                     .shown(isActive || item.isPinned)
@@ -330,6 +339,8 @@ struct ClipboardCardView: View {
         .foregroundStyle(palette.secondary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+
+    private var hasWords: Bool { item.pictureText?.isEmpty == false }
 
     private var isRecording: Bool {
         item.type == .screenshot && (item.fileNames.first.map { ClipboardContentType.isMovieName($0) } ?? false)

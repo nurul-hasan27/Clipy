@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 
+#if !APPSTORE // The App Store version has its own, in StoreGuide.swift.
 /// What the first-launch guide shows and when it moves on.
 @MainActor
 final class SetupGuide: ObservableObject {
@@ -408,8 +409,10 @@ struct SetupGuideView: View {
     }
 }
 
+#endif
+
 /// The app icon without the empty margin around it.
-private struct AppMark: View {
+struct AppMark: View {
     let size: CGFloat
     let radius: CGFloat
 
@@ -420,22 +423,23 @@ private struct AppMark: View {
     }
 }
 
-private struct GuideButtonStyle: ButtonStyle {
+struct GuideButtonStyle: ButtonStyle {
     let isPrimary: Bool
+    var isLarge = false
     @State private var isHovered = false
     @Environment(\.colorScheme) private var colorScheme
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 14, weight: .medium))
+            .font(.system(size: isLarge ? 15 : 14, weight: .medium))
             .foregroundStyle(isPrimary ? .white : isHovered ? colorScheme.palette.ink : colorScheme.palette.secondary)
             .lineLimit(1)
             .fixedSize()
-            .padding(.horizontal, 18)
-            .frame(height: 34)
+            .padding(.horizontal, isLarge ? 22 : 18)
+            .frame(height: isLarge ? 38 : 34)
             .background {
                 if isPrimary {
-                    ControlBackground(radius: 17, fill: Palette.primary)
+                    ControlBackground(radius: isLarge ? 19 : 17, fill: Palette.primary)
                 } else if isHovered {
                     Capsule().fill(colorScheme.palette.track)
                 }
@@ -447,6 +451,7 @@ private struct GuideButtonStyle: ButtonStyle {
     }
 }
 
+#if !APPSTORE
 /// A toggle that fills its row: label left, switch right.
 private struct RowToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -458,9 +463,11 @@ private struct RowToggleStyle: ToggleStyle {
     }
 }
 
+#endif
+
 /// A picture of the switch in System Settings. It keeps showing what to do
 /// until System Settings has been opened.
-private struct PermissionSwitch: View {
+struct PermissionSwitch: View {
     let isOn: Bool
     let hints: Bool
     @Environment(\.colorScheme) private var colorScheme
@@ -496,6 +503,7 @@ private struct PermissionSwitch: View {
     }
 }
 
+#if !APPSTORE
 private struct Keycap: View {
     let label: String
     let isDown: Bool
@@ -612,9 +620,12 @@ final class SetupGuideController {
         settings.catPreview = nil
         cat.hide()
         window.orderOut(nil)
+        window.dropContent()
         onClosed()
     }
 }
+
+#endif
 
 extension Glyph.Art {
     static let guideOffline = Self(18, 18, lineWidth: 1.6,

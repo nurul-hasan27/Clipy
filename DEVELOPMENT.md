@@ -16,10 +16,14 @@ Sources/
     UI/                        ClipboardPanelController (NSPanel), SwiftUI views (history, cards, settings, onboarding)
   Clipy/                       Executable shell (main only)
   XCTestShim/                  Minimal XCTest-compatible harness for CLT-only environments
-Tests/ClipyTests/              Test suites (171 tests) + shared fixtures
+Tests/ClipyTests/              Test suites (191 tests) + shared fixtures
 scripts/                       build-app.sh, run.sh, make-icons.sh, icongen.swift
 Resources/AppIcon.icns         Generated app icon
 ```
+
+`AppStore/` holds **Clipurr**, the sandboxed Mac App Store edition. It builds the same `ClipyKit` sources with the
+`APPSTORE` flag from `AppStore/AppStore.xcodeproj`. Its name, version and build number are in `AppStore/Config.xcconfig`,
+and its tests are in `AppStore/Tests`. `./scripts/run.sh` builds Clipy, the direct download.
 
 Key rule: **`ClipyKit` contains all logic; `Clipy` is a thin `@main` shell.** This lets the
 test executable link the same code the app runs (SPM executables cannot be linked against).
